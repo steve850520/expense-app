@@ -86,12 +86,14 @@ return kind === "expense" || kind === "refund";
 export function parseAmount(text) {
 const t = normalizeText(text).replace(/,/g, "");
 const patterns = [
+/(?:消費金額|交易金額|扣款金額|付款金額|金額|總計|合計|應付|實付)[:：]?\s*(?:NT\$|TWD|\$)?\s*([0-9]+(?:\.[0-9]+)?)/i,
 /(?:NT\$|TWD|新台幣|\$)\s*([0-9]+(?:\.[0-9]+)?)/i,
-/(?:消費金額|交易金額|扣款金額|付款金額|金額|總計|合計|應付|實付)[:：]?\s*(?:NT\$|\$)?\s*([0-9]+(?:\.[0-9]+)?)/,
 /([0-9]+(?:\.[0-9]+)?)\s*元/,
 ];
 for (const pattern of patterns) {
-const m = t.match(pattern);
+// Skip balance/limit figures ("餘額 NT$20,000") when hunting for the amount.
+const m = [...t.matchAll(new RegExp(pattern.source, "gi"))]
+.find((x) => !/(餘額|額度|上限|可用)\s*$/.test(t.slice(Math.max(0, x.index - 8), x.index)));
 if (m) {
 const amount = Math.round(Number(m[1]));
 if (Number.isFinite(amount) && amount > 0) return amount;
@@ -205,9 +207,14 @@ txType: input.txType || input.type || "",
 };
 }
 
+export function taipeiDay(value) {
+const d = new Date(value);
+return Number.isNaN(d.getTime()) ? String(value || "").slice(0, 10)
+: new Date(d.getTime() + 8 * 3600e3).toISOString().slice(0, 10);
+}
 export function fingerprint(tx) {
 if (tx.invoiceNo) return `inv:${tx.invoiceNo}`;
-const day = String(tx.occurredAt || "").slice(0, 10);
+const day = taipeiDay(tx.occurredAt);
 return [day, tx.amount || "", normalizeMerchant(tx.merchant), tx.paymentMethod || ""].join("|");
 }
 
@@ -219,8 +226,9 @@ return Math.abs(da - db) / 86400000;
 }
 
 export function isSameTransaction(a, b) {
-if (!a.amount ||!b.amount || a.amount!== b.amount) return false;
+// Same invoice number is the same purchase even if an amount was corrected.
 if (a.invoiceNo && b.invoiceNo) return a.invoiceNo === b.invoiceNo;
+if (!a.amount ||!b.amount || a.amount!== b.amount) return false;
 if (a.kind!== b.kind) return false;
 if (daysApart(a.occurredAt, b.occurredAt) > 2) return false;
 const ma = normalizeMerchant(a.merchant);
@@ -262,7 +270,7 @@ merged.currency = incoming.currency;
 merged.originalAmount = incoming.originalAmount;
 merged.fxRate = incoming.fxRate;
 }
-merged.confidence = Math.min(0.99, Math.max(existing.confidence, incoming.confidence) + (sources.size > 1? 0.08: 0));
+merged.confidence = Math.min(0.99, Math.max(existing.confidence || 0, incoming.confidence || 0) + (sources.size > 1? 0.08: 0));
 merged.needsReview =!merged.amount || merged.confidence < 0.7;
 merged.fingerprint = fingerprint(merged);
 return merged;
@@ -295,7 +303,7 @@ return { transactions, results};
 
 export function summarize(transactions, yearMonth) {
 const rows = (transactions || []).filter(
-(tx) => tx.countsAsExpense && String(tx.occurredAt || "").startsWith(yearMonth)
+(tx) => tx.countsAsExpense && taipeiDay(tx.occurredAt).startsWith(yearMonth)
 );
 const byCategory = {};
 const byPayment = {};
@@ -317,12 +325,17 @@ export function parseInvoiceAttachment(text) {
   for (const line of String(text || "").split(/\r?\n/)) {
     const invoiceNo = parseInvoiceNo(line);
     if (!invoiceNo) continue;
-    const cells = line.split(/[,|\t]/).map((c) => normalizeText(c)).filter(Boolean);
+    const cells = (line.match(/"([^"]*)"|[^,|\t]+/g) || [])
+      .map((c) => normalizeText(c.replace(/^"|"$/g, ""))).filter(Boolean);
     const dateCell = cells.find((c) => /20\d{2}[-/]\d{1,2}[-/]\d{1,2}/.test(c)) || "";
-    const amountCells = cells.filter((c) => /^[0-9,]+$/.test(c) && Number(c.replace(/,/g, "")) > 0);
+    // Exclude seller tax ids (8 digits) and the invoice's own digits.
+    const amountCells = cells.filter((c) => /^[0-9,]+$/.test(c)
+      && !/^[0-9]{8}$/.test(c.replace(/,/g, ""))
+      && Number(c.replace(/,/g, "")) > 0);
     const amount = amountCells.length ? Math.max(...amountCells.map((c) => Number(c.replace(/,/g, "")))) : parseAmount(line);
     const merchant = cells.find(
       (c) => c !== invoiceNo && c !== dateCell && !/^[0-9,]+$/.test(c) && !/20\d{2}[-/]/.test(c)
+        && !/^(統編|賣方|買方)/.test(c)
     ) || "";
     const items = cells.filter((c) => c !== merchant && c !== invoiceNo && c !== dateCell && !/^[0-9,]+$/.test(c));
     rows.push({

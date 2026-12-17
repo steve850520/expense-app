@@ -52,7 +52,9 @@ function ensureHeaders_(sheet, name) {
   }
 }
 
+var sheetCache_ = {};
 function sheet_(name) {
+  if (sheetCache_[name]) return sheetCache_[name];
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
@@ -60,7 +62,7 @@ function sheet_(name) {
     sheet.setFrozenRows(1);
   }
   ensureHeaders_(sheet, name);
-  return sheet;
+  return sheetCache_[name] = sheet;
 }
 
 // Run once manually after creating the Sheet, and again after redeploying
@@ -281,11 +283,20 @@ function writeTransaction_(input, existingRow) {
   return id;
 }
 
+var rawSeenCache_ = null;
 function rawSeen_(externalId) {
   if (!externalId) return false;
-  var values = sheet_("raw_events").getDataRange().getValues();
-  for (var r = 1; r < values.length; r++) if (values[r][3] === externalId) return true;
-  return false;
+  if (!rawSeenCache_) {
+    rawSeenCache_ = {};
+    var values = sheet_("raw_events").getDataRange().getValues();
+    for (var r = 1; r < values.length; r++) if (values[r][3]) rawSeenCache_[values[r][3]] = true;
+  }
+  return !!rawSeenCache_[externalId];
+}
+function hashText_(text) {
+  var h = 5381;
+  for (var i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
 }
 
 function ingest_(inputs) {
@@ -293,26 +304,46 @@ function ingest_(inputs) {
   lock.waitLock(20000);
   try {
     var existing = readTransactions_();
-    var fresh = [];
+    var fresh = [], rawRows = [];
     inputs.forEach(function (input) {
+      // Shortcut resends carry no id: fall back to a content hash so the
+      // same notification text is only ingested once.
+      if (!input.externalId && (input.text || input.body)) {
+        input.externalId = "hash:" + hashText_(String(input.text || input.body));
+      }
       if (input.externalId && rawSeen_(input.externalId)) return;
-      sheet_("raw_events").appendRow([
+      if (input.externalId) rawSeenCache_[input.externalId] = true;
+      rawRows.push([
         Utilities.getUuid(), new Date().toISOString(), input.source || "",
         input.externalId || "", String(input.text || input.body || "").slice(0, 2000), "received",
       ]);
       fresh.push(input);
     });
+    if (rawRows.length) {
+      var rawSheet = sheet_("raw_events");
+      rawSheet.getRange(rawSheet.getLastRow() + 1, 1, rawRows.length, 6).setValues(rawRows);
+    }
     var result = processEvents(existing, fresh);
     var rowById = {};
     existing.forEach(function (tx) { rowById[tx.id] = tx.row; });
+    var queued = {};
+    sheet_("review_queue").getDataRange().getValues().forEach(function (row) {
+      if (row[1] && !row[4]) queued[row[1]] = true;
+    });
+    var reviewRows = [];
     result.results.forEach(function (r) {
       var tx = r.transaction;
       var id = writeTransaction_(tx, tx.id && rowById[tx.id] ? rowById[tx.id] : null);
       tx.id = id;
-      if (tx.needsReview) {
-        sheet_("review_queue").appendRow([Utilities.getUuid(), id, "low confidence or missing amount", new Date().toISOString(), ""]);
+      if (tx.needsReview && !queued[id]) {
+        queued[id] = true;
+        reviewRows.push([Utilities.getUuid(), id, "low confidence or missing amount", new Date().toISOString(), ""]);
       }
     });
+    if (reviewRows.length) {
+      var reviewSheet = sheet_("review_queue");
+      reviewSheet.getRange(reviewSheet.getLastRow() + 1, 1, reviewRows.length, 5).setValues(reviewRows);
+    }
     return result.results.map(function (r) {
       var t = r.transaction;
       var mapped = mapLegacyCategory(t.subCategory || t.category, t.kind, t);
@@ -536,7 +567,9 @@ function doPost(e) {
       var limit = Math.min(1000, Math.max(1, Number(body.limit) || 1000));
       return json_({
         ok: true, summary: summarize(all, month),
-        transactions: all.slice(-limit).reverse(),
+        transactions: all.slice().sort(function (a, b) {
+          return String(b.occurredAt).localeCompare(String(a.occurredAt));
+        }).slice(0, limit),
         review: all.filter(function (tx) { return tx.needsReview; }).slice(-1000),
       });
     }
@@ -611,6 +644,9 @@ function doPost(e) {
       return json_({ ok: true, gmail: scanGmail_(body.days || 3), einvoice: scanEinvoiceApi_() });
     }
     if (action === "confirm") {
+      var confirmLock = LockService.getScriptLock();
+      confirmLock.waitLock(20000);
+      try {
       var txs = readTransactions_();
       for (var i = 0; i < txs.length; i++) {
         if (txs[i].id === String(body.id || "")) {
@@ -625,6 +661,7 @@ function doPost(e) {
         }
       }
       return json_({ ok: false, error: "not found" });
+      } finally { confirmLock.releaseLock(); }
     }
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message ? err.message : err) });

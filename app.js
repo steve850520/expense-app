@@ -12,13 +12,22 @@ const monthStr = () => todayStr().slice(0, 7);
 function escapeHtml(v) { return String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 function money(n) { const v = Math.round(Number(n) || 0); return (v < 0 ? "-NT$" : "NT$") + Math.abs(v).toLocaleString("zh-TW"); }
 function setStatus(t) { $("status").textContent = t || ""; }
+const sum = (rows, f = (t) => t.signedAmount || 0) => rows.reduce((a, t) => a + f(t), 0);
+const groupSum = (rows, key) => { const o = {}; for (const t of rows) o[key(t)] = (o[key(t)] || 0) + (t.signedAmount || 0); return o; };
+const options = (items, sel) => items.map(([v, l]) => `<option value="${escapeHtml(v)}"${v === sel ? " selected" : ""}>${escapeHtml(l)}</option>`).join("");
+// YYYY-MM shifted by n months, pure string math (no timezone drift).
+const shiftMonth = (month, n) => { const t = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, "0")}`; };
+// Taipei calendar date for an ISO timestamp (UTC slice would misdate
+// early-morning Taiwan purchases to the previous day/month).
+const taipeiDate = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? String(v || todayStr()).slice(0, 10) : new Date(d.getTime() + 8 * 3600e3).toISOString().slice(0, 10); };
 
 // ---------- local state (cards/budgets/projects/templates/fixed + tx overlay) ----------
 const LS_KEY = "expense.ledger.v1";
 let store = { cards: [], budgets: {}, projects: [], templates: [], fixedItems: [], localTx: [], edits: {}, deleted: [], usualPayment: "cash" };
 try { Object.assign(store, JSON.parse(localStorage.getItem(LS_KEY) || "{}")); } catch (e) { /* keep defaults */ }
-function saveStore() { localStorage.setItem(LS_KEY, JSON.stringify(store)); }
+function saveStore() { localStorage.setItem(LS_KEY, JSON.stringify(store)); txCache = null; }
 let serverTx = [];
+let txCache = null;
 let demoMode = true;
 
 function demoData() {
@@ -46,7 +55,7 @@ function normalizeTx(tx) {
   return {
     id: tx.id || uid(),
     occurredAt: tx.occurredAt || tx.date || new Date().toISOString(),
-    date: String(tx.occurredAt || tx.date || todayStr()).slice(0, 10),
+    date: tx.date && /^\d{4}-\d{2}-\d{2}$/.test(tx.date) && !tx.occurredAt ? tx.date : taipeiDate(tx.occurredAt || tx.date || todayStr()),
     merchant: tx.merchant || tx.title || "",
     title: tx.title || tx.merchant || "",
     items: tx.items || [],
@@ -74,6 +83,7 @@ function normalizeTx(tx) {
 }
 
 function allTx() {
+  if (txCache) return txCache;
   const byId = new Map();
   for (const tx of serverTx) byId.set(tx.id, tx);
   for (const tx of store.localTx) byId.set(tx.id, normalizeTx(tx));
@@ -81,7 +91,7 @@ function allTx() {
     if (byId.has(id)) byId.set(id, normalizeTx(Object.assign({}, byId.get(id), patch)));
   }
   for (const id of store.deleted || []) byId.delete(id);
-  return [...byId.values()].sort((a, b) => String(b.occurredAt).localeCompare(String(a.occurredAt)));
+  return txCache = [...byId.values()].sort((a, b) => String(b.occurredAt).localeCompare(String(a.occurredAt)));
 }
 function isTravel(tx) { return tx.mainCategory === "專案支出" || !!tx.project; }
 function monthTx(month, includeTravel) {
@@ -99,6 +109,7 @@ async function api(action, payload) {
     method: "POST",
     headers: { "Content-Type": "text/plain;charset=utf-8" },
     body: JSON.stringify({ token: settings.token, action, timestamp: Date.now(), nonce: uid(), ...(payload || {}) }),
+    signal: AbortSignal.timeout ? AbortSignal.timeout(30000) : undefined,
   });
   const data = await res.json();
   if (!data.ok) throw new Error(data.error || "request failed");
@@ -120,27 +131,34 @@ async function loadSettingsFromBackend() {
   }
 }
 
-async function load(autoSync) {
+let loadPromise = null, lastSyncAt = 0;
+function load(autoSync) {
+  if (loadPromise) return loadPromise;
+  loadPromise = loadInner(autoSync).finally(() => { loadPromise = null; });
+  return loadPromise;
+}
+async function loadInner(autoSync) {
   $("endpointInput").value = settings.endpoint;
   $("tokenInput").value = settings.token;
   if (!settings.endpoint || !settings.token) {
     demoMode = true;
-    serverTx = demoData();
+    serverTx = demoData(); txCache = null;
     $("modeLabel").textContent = "示範模式（假資料）";
     renderAll();
     return;
   }
   demoMode = false;
   try {
-    if (autoSync) { setStatus("更新中…"); await api("sync", { days: 3 }); }
+    // Gmail scan is the slow part: at most once per 5 minutes on open/return.
+    if (autoSync && Date.now() - lastSyncAt > 5 * 60e3) { setStatus("更新中…"); await api("sync", { days: 3 }); lastSyncAt = Date.now(); }
     const data = await api("list", {});
-    serverTx = (data.transactions || []).map(normalizeTx);
+    serverTx = (data.transactions || []).map(normalizeTx); txCache = null;
     $("modeLabel").textContent = "已連接你的 Google 表格・自動同步";
     setStatus("載入完成");
     await loadSettingsFromBackend();
   } catch (err) {
     demoMode = true;
-    serverTx = demoData();
+    serverTx = demoData(); txCache = null;
     $("modeLabel").textContent = "連接失敗，顯示示範資料";
     setStatus("載入失敗：" + err.message);
   }
@@ -150,8 +168,8 @@ async function load(autoSync) {
 // ---------- dashboard ----------
 function monthStats(month, includeTravel) {
   const rows = monthTx(month, includeTravel);
-  const income = rows.filter((t) => t.type === "income").reduce((s, t) => s + Math.abs(t.signedAmount || 0), 0);
-  const expense = rows.filter((t) => t.type === "expense").reduce((s, t) => s + (t.signedAmount || 0), 0);
+  const income = sum(rows.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
+  const expense = sum(rows.filter((t) => t.type === "expense"));
   const budgetTotal = Object.values(store.budgets || {}).reduce((s, v) => s + (Number(v) || 0), 0);
   const net = income - expense;
   const now = new Date();
@@ -172,8 +190,7 @@ function kpiHtml(items) {
 function renderAlerts(month) {
   const alerts = [];
   const rows = monthTx(month, true).filter((t) => t.type === "expense");
-  const bySub = {};
-  rows.forEach((t) => { bySub[t.subCategory] = (bySub[t.subCategory] || 0) + (t.signedAmount || 0); });
+  const bySub = groupSum(rows, (t) => t.subCategory);
   for (const [sub, budget] of Object.entries(store.budgets || {})) {
     if (!budget) continue;
     const st = budgetStatus(bySub[sub] || 0, Number(budget));
@@ -181,11 +198,8 @@ function renderAlerts(month) {
     else if (st.level === "yellow") alerts.push(["yellow", `預算提醒：${sub} 已用 ${Math.round(st.pct)}%（${money(bySub[sub] || 0)} / ${money(budget)}）`]);
   }
   // fixed expense +20% vs previous month (by merchant)
-  const prev = new Date(month + "-02T12:00:00"); prev.setMonth(prev.getMonth() - 1);
-  const prevMonth = prev.toISOString().slice(0, 7);
-  const curFixed = {}, prevFixed = {};
-  monthTx(month, true).filter((t) => t.isFixed || t.mainCategory === "固定支出").forEach((t) => { curFixed[t.merchant] = (curFixed[t.merchant] || 0) + (t.signedAmount || 0); });
-  monthTx(prevMonth, true).filter((t) => t.isFixed || t.mainCategory === "固定支出").forEach((t) => { prevFixed[t.merchant] = (prevFixed[t.merchant] || 0) + (t.signedAmount || 0); });
+  const fixedOf = (m) => groupSum(monthTx(m, true).filter((t) => t.isFixed || t.mainCategory === "固定支出"), (t) => t.merchant);
+  const curFixed = fixedOf(month), prevFixed = fixedOf(shiftMonth(month, -1));
   for (const a of fixedExpenseAlerts(
     Object.entries(curFixed).map(([name, amount]) => ({ name, amount })),
     Object.entries(prevFixed).map(([name, amount]) => ({ name, amount }))
@@ -216,8 +230,7 @@ function cardExpiryState(card) {
   if (!card.expiry) return "";
   const expMonth = String(card.expiry).slice(0, 7);
   if (expMonth < monthStr()) return "expired";
-  const soon = new Date(); soon.setMonth(soon.getMonth() + 2);
-  if (expMonth <= soon.toISOString().slice(0, 7)) return "soon";
+  if (expMonth <= shiftMonth(monthStr(), 2)) return "soon";
   return "";
 }
 function monthSpendByCard(month) {
@@ -243,12 +256,7 @@ function renderHome() {
   ]);
   renderAlerts(month);
   // 6-month trend SVG bars
-  const months = [];
-  const base = new Date(month + "-02T12:00:00");
-  for (let i = 5; i >= 0; i--) {
-    const d = new Date(base); d.setMonth(d.getMonth() - i);
-    months.push(d.toISOString().slice(0, 7));
-  }
+  const months = Array.from({ length: 6 }, (_, i) => shiftMonth(month, i - 5));
   const data = months.map((m) => ({ m, ...monthStats(m, includeTravel) }));
   const max = Math.max(1, ...data.map((d) => Math.max(d.income, d.expense)));
   const W = 640, H = 190, bw = W / data.length;
@@ -261,13 +269,12 @@ function renderHome() {
   }).join("");
   $("trendChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="近6個月收支趨勢">${bars}</svg><p class="muted">綠：收入　橘：支出</p>`;
   const rows = monthTx(month, includeTravel).filter((t) => t.type === "expense");
-  const fixed = rows.filter((t) => t.mainCategory === "固定支出" || t.isFixed).reduce((sum, t) => sum + (t.signedAmount || 0), 0);
-  const variable = rows.filter((t) => !(t.mainCategory === "固定支出" || t.isFixed)).reduce((sum, t) => sum + (t.signedAmount || 0), 0);
+  const fixed = sum(rows.filter((t) => t.mainCategory === "固定支出" || t.isFixed));
+  const variable = sum(rows) - fixed;
   const tot = fixed + variable || 1;
   $("fixedVariable").textContent = `固定 ${money(fixed)}（${Math.round(fixed / tot * 100)}%）・變動 ${money(variable)}（${Math.round(variable / tot * 100)}%）`;
   // budget bars
-  const bySub = {};
-  rows.forEach((t) => { bySub[t.subCategory] = (bySub[t.subCategory] || 0) + (t.signedAmount || 0); });
+  const bySub = groupSum(rows, (t) => t.subCategory);
   const budgetEntries = Object.entries(store.budgets || {}).filter(([, v]) => Number(v) > 0);
   $("budgetBars").innerHTML = budgetEntries.length ? budgetEntries.map(([sub, budget]) => {
     const spent = bySub[sub] || 0;
@@ -276,11 +283,8 @@ function renderHome() {
     return `<div class="barRow"><span>${escapeHtml(sub)}</span><span>${money(spent)} / ${money(budget)}（${Math.round(st.pct)}%）</span></div><div class="bar"><i class="${st.level}" style="width:${pct}%"></i></div>`;
   }).join("") : `<p class="muted">尚未設定預算，到「預算」分頁設定分類預算。</p>`;
   // structure + card share
-  const byMain = {}, byCard = {};
-  rows.forEach((t) => {
-    byMain[t.mainCategory] = (byMain[t.mainCategory] || 0) + (t.signedAmount || 0);
-    byCard[cardName(t)] = (byCard[cardName(t)] || 0) + (t.signedAmount || 0);
-  });
+  const byMain = groupSum(rows, (t) => t.mainCategory);
+  const byCard = groupSum(rows, cardName);
   const share = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([k, v]) =>
     `<div class="barRow"><span>${escapeHtml(k)}</span><span>${money(v)}（${Math.round(v / tot * 100)}%）</span></div><div class="bar"><i style="width:${Math.min(100, v / tot * 100)}%"></i></div>`).join("");
   $("structure").innerHTML = `<h3>支出結構</h3>${share(byMain) || "<p class='muted'>本月尚無支出</p>"}<h3>卡片／支付佔比</h3>${share(byCard)}`;
@@ -295,7 +299,7 @@ function renderHome() {
 }
 
 // ---------- entry / edit / delete ----------
-async function saveTx(tx) {
+async function saveTx(tx, render = true) {
   tx = normalizeTx(tx);
   const res = await tryApi("upsert", { transaction: tx });
   if (res) {
@@ -311,7 +315,7 @@ async function saveTx(tx) {
   }
   if (tx.paymentMethod && tx.paymentMethod !== "unknown") store.usualPayment = tx.paymentMethod;
   saveStore();
-  renderAll();
+  if (render) renderAll();
   return tx;
 }
 async function deleteTx(id) {
@@ -319,6 +323,7 @@ async function deleteTx(id) {
   if (res) serverTx = serverTx.filter((t) => t.id !== id);
   else if (!store.deleted.includes(id)) store.deleted.push(id);
   store.localTx = store.localTx.filter((t) => t.id !== id);
+  delete store.edits[id];
   saveStore();
   renderAll();
 }
@@ -330,8 +335,8 @@ function fillCategorySelects() {
   $("batchCategory").innerHTML = `<option value="">批次改分類…</option>` + subs.map((s) => `<option>${escapeHtml(s)}</option>`).join("");
   $("fxCategory").innerHTML = (CATEGORY_GROUPS["固定支出"] || []).map((s) => `<option>${escapeHtml(s)}</option>`).join("");
   const pays = Object.entries(PAYMENT_LABELS);
-  $("fPayment").innerHTML = pays.map(([v, label]) => `<option value="${v}">${escapeHtml(label)}</option>`).join("");
-  $("batchPayment").innerHTML = `<option value="">批次改支付…</option>` + pays.map(([v, label]) => `<option value="${v}">${escapeHtml(label)}</option>`).join("");
+  $("fPayment").innerHTML = options(pays);
+  $("batchPayment").innerHTML = `<option value="">批次改支付…</option>` + options(pays);
   updateSubSelect();
 }
 function updateSubSelect(selected) {
@@ -340,11 +345,15 @@ function updateSubSelect(selected) {
   $("fSub").innerHTML = subs.map((s) => `<option ${s === selected ? "selected" : ""}>${escapeHtml(s)}</option>`).join("");
 }
 function fillCardSelects() {
-  const opts = `<option value="">不指定</option>` + store.cards.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("");
+  // Preserve current selections: re-rendering must not reset filters/forms.
+  const keep = ["fCard", "fxCard", "qCard"].map((id) => $(id).value);
+  const opts = `<option value="">不指定</option>` + options(store.cards.map((c) => [c.id, c.name]));
   $("fCard").innerHTML = opts;
   $("fxCard").innerHTML = opts;
-  $("qCard").innerHTML = `<option value="">全部</option>` + store.cards.map((c) => `<option value="card:${escapeHtml(c.id)}">${escapeHtml(c.name)}</option>`).join("") +
-    Object.entries(PAYMENT_LABELS).map(([v, label]) => `<option value="pay:${v}">${escapeHtml(label)}</option>`).join("");
+  $("qCard").innerHTML = `<option value="">全部</option>` +
+    options(store.cards.map((c) => ["card:" + c.id, c.name])) +
+    options(Object.entries(PAYMENT_LABELS).map(([v, l]) => ["pay:" + v, l]));
+  ["fCard", "fxCard", "qCard"].forEach((id, i) => { $(id).value = keep[i]; });
   $("projectNames").innerHTML = store.projects.map((p) => `<option value="${escapeHtml(p.name)}">`).join("");
 }
 function resetForm() {
@@ -435,15 +444,15 @@ function filteredTx() {
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
 function renderList() {
   const rows = filteredTx();
-  const exp = rows.filter((t) => t.type === "expense").reduce((s, t) => s + (t.signedAmount || 0), 0);
-  const inc = rows.filter((t) => t.type === "income").reduce((s, t) => s + Math.abs(t.signedAmount || 0), 0);
+  const exp = sum(rows.filter((t) => t.type === "expense"));
+  const inc = sum(rows.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
   $("listSummary").textContent = `${rows.length} 筆・支出 ${money(exp)}・收入 ${money(inc)}`;
   const byDay = {};
   rows.forEach((tx) => { (byDay[tx.date] = byDay[tx.date] || []).push(tx); });
   $("dailyList").innerHTML = Object.keys(byDay).sort().reverse().map((day) => {
     const list = byDay[day];
-    const dExp = list.filter((t) => t.type === "expense").reduce((s, t) => s + (t.signedAmount || 0), 0);
-    const dInc = list.filter((t) => t.type === "income").reduce((s, t) => s + Math.abs(t.signedAmount || 0), 0);
+    const dExp = sum(list.filter((t) => t.type === "expense"));
+    const dInc = sum(list.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
     const label = `${day.slice(5).replace("-", "/")} (週${WEEK[new Date(day + "T12:00:00").getDay()]})｜支出 ${money(dExp)}${dInc ? "・收入 " + money(dInc) : ""}`;
     return `<div class="dayHead"><span>${escapeHtml(label)}</span></div><div class="dayCard">` + list.map((tx) => {
       const inst = tx.installmentTotal && tx.installmentPeriods
@@ -480,7 +489,7 @@ function exportCsv() {
   a.href = URL.createObjectURL(blob);
   a.download = "記帳明細.csv";
   a.click();
-  URL.revokeObjectURL(a.href);
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 // ---------- cards ----------
@@ -564,7 +573,7 @@ function renderProjects() {
   fillCardSelects();
   $("projectList").innerHTML = store.projects.length ? store.projects.map((p) => {
     const rows = allTx().filter((t) => t.project === p.name && t.type === "expense");
-    const actual = rows.reduce((s, t) => s + (t.signedAmount || 0), 0);
+    const actual = sum(rows);
     const byCat = {}, byDay = {};
     rows.forEach((t) => {
       byCat[travelBucket(t)] = (byCat[travelBucket(t)] || 0) + (t.signedAmount || 0);
@@ -589,8 +598,8 @@ function renderProjects() {
 function renderAnnual() {
   const year = String($("yearInput").value || new Date().getFullYear());
   const rows = allTx().filter((t) => t.date.startsWith(year));
-  const income = rows.filter((t) => t.type === "income").reduce((s, t) => s + Math.abs(t.signedAmount || 0), 0);
-  const expense = rows.filter((t) => t.type === "expense").reduce((s, t) => s + (t.signedAmount || 0), 0);
+  const income = sum(rows.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
+  const expense = sum(rows.filter((t) => t.type === "expense"));
   const net = income - expense;
   $("annualKpis").innerHTML = kpiHtml([
     ["年度收入", money(income)],
@@ -628,20 +637,16 @@ function renderTemplates() {
   $("templates").innerHTML = (store.templates || []).map((t, i) =>
     `<button type="button" data-template="${i}">${escapeHtml(t.merchant)} ${money(t.amount)}</button>`).join("");
 }
-function renderAll() {
-  renderHome();
-  renderList();
-  renderCards();
-  renderBudgets();
-  renderProjects();
-  renderAnnual();
-  renderTemplates();
-}
+const RENDERERS = { home: renderHome, entry: renderTemplates, list: renderList, cards: renderCards, budget: renderBudgets, travel: renderProjects, annual: renderAnnual };
+let activeTab = "home";
+function renderAll() { if (RENDERERS[activeTab]) RENDERERS[activeTab](); }
 
 // ---------- events ----------
 function switchTab(name) {
+  activeTab = name;
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === name));
   document.querySelectorAll(".tab").forEach((s) => s.classList.toggle("active", s.id === "tab-" + name));
+  renderAll();
 }
 document.querySelectorAll("#tabs button").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 $("monthInput").addEventListener("change", renderHome);
@@ -665,7 +670,7 @@ async function quickAdd() {
   const text = $("quickText").value.trim();
   if (!text) return;
   const parsed = parseQuickEntry(text, { usualPaymentMethod: store.usualPayment || "cash" });
-  if (!parsed || !parsed.amount) { setStatus("看不懂這句，請寫像「午餐 150」"); switchTab("settings"); return; }
+  if (!parsed || !parsed.amount) { setStatus("看不懂這句，請寫像「午餐 150」"); return; }
   await saveTx(normalizeTx(Object.assign({}, parsed, {
     id: uid(),
     occurredAt: todayStr() + "T12:00:00+08:00",
@@ -710,8 +715,9 @@ $("receiptInput").addEventListener("change", (event) => {
   $("receiptName").textContent = file ? `已選 ${file.name}，請補一句金額與店名後加入` : "";
   $("quickText").focus();
 });
+let searchTimer;
 ["qKeyword", "qMonth", "qCategory", "qCard", "qCurrency", "qProject"].forEach((id) =>
-  $(id).addEventListener("input", renderList));
+  $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderList, 120); }));
 $("exportCsvBtn").addEventListener("click", exportCsv);
 $("batchApplyBtn").addEventListener("click", async () => {
   const ids = [...document.querySelectorAll(".txCheck:checked")].map((c) => c.value);
@@ -729,8 +735,9 @@ $("batchApplyBtn").addEventListener("click", async () => {
       if (main) patch.mainCategory = main;
     }
     if (pay) patch.paymentMethod = pay;
-    await saveTx(patch);
+    await saveTx(patch, false);
   }
+  renderAll();
 });
 document.body.addEventListener("click", async (e) => {
   const edit = e.target.closest("[data-edit]");
@@ -895,7 +902,7 @@ $("projectForm").addEventListener("submit", (e) => {
   renderAll();
 });
 $("resetProjectBtn").addEventListener("click", () => { $("projectForm").reset(); $("pId").value = ""; });
-$("saveSettingsBtn").addEventListener("click", () => {
+$("saveSettingsBtn").addEventListener("click", () => { lastSyncAt = 0;
   localStorage.setItem("expense.endpoint", $("endpointInput").value.trim());
   localStorage.setItem("expense.token", $("tokenInput").value.trim());
   load(true);
@@ -905,7 +912,7 @@ $("clearSettingsBtn").addEventListener("click", () => {
   localStorage.removeItem("expense.token");
   load(false);
 });
-$("syncBtn").addEventListener("click", () => load(true));
+$("syncBtn").addEventListener("click", () => { lastSyncAt = 0; load(true); });
 
 // ---------- init ----------
 $("monthInput").value = monthStr();

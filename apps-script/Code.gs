@@ -85,12 +85,14 @@ return kind === "expense" || kind === "refund";
 function parseAmount(text) {
 const t = normalizeText(text).replace(/,/g, "");
 const patterns = [
+/(?:消費金額|交易金額|扣款金額|付款金額|金額|總計|合計|應付|實付)[:：]?\s*(?:NT\$|TWD|\$)?\s*([0-9]+(?:\.[0-9]+)?)/i,
 /(?:NT\$|TWD|新台幣|\$)\s*([0-9]+(?:\.[0-9]+)?)/i,
-/(?:消費金額|交易金額|扣款金額|付款金額|金額|總計|合計|應付|實付)[:：]?\s*(?:NT\$|\$)?\s*([0-9]+(?:\.[0-9]+)?)/,
 /([0-9]+(?:\.[0-9]+)?)\s*元/,
 ];
 for (const pattern of patterns) {
-const m = t.match(pattern);
+// Skip balance/limit figures ("餘額 NT$20,000") when hunting for the amount.
+const m = [...t.matchAll(new RegExp(pattern.source, "gi"))]
+.find((x) => !/(餘額|額度|上限|可用)\s*$/.test(t.slice(Math.max(0, x.index - 8), x.index)));
 if (m) {
 const amount = Math.round(Number(m[1]));
 if (Number.isFinite(amount) && amount > 0) return amount;
@@ -204,9 +206,14 @@ txType: input.txType || input.type || "",
 };
 }
 
+function taipeiDay(value) {
+const d = new Date(value);
+return Number.isNaN(d.getTime()) ? String(value || "").slice(0, 10)
+: new Date(d.getTime() + 8 * 3600e3).toISOString().slice(0, 10);
+}
 function fingerprint(tx) {
 if (tx.invoiceNo) return `inv:${tx.invoiceNo}`;
-const day = String(tx.occurredAt || "").slice(0, 10);
+const day = taipeiDay(tx.occurredAt);
 return [day, tx.amount || "", normalizeMerchant(tx.merchant), tx.paymentMethod || ""].join("|");
 }
 
@@ -218,8 +225,9 @@ return Math.abs(da - db) / 86400000;
 }
 
 function isSameTransaction(a, b) {
-if (!a.amount ||!b.amount || a.amount!== b.amount) return false;
+// Same invoice number is the same purchase even if an amount was corrected.
 if (a.invoiceNo && b.invoiceNo) return a.invoiceNo === b.invoiceNo;
+if (!a.amount ||!b.amount || a.amount!== b.amount) return false;
 if (a.kind!== b.kind) return false;
 if (daysApart(a.occurredAt, b.occurredAt) > 2) return false;
 const ma = normalizeMerchant(a.merchant);
@@ -261,7 +269,7 @@ merged.currency = incoming.currency;
 merged.originalAmount = incoming.originalAmount;
 merged.fxRate = incoming.fxRate;
 }
-merged.confidence = Math.min(0.99, Math.max(existing.confidence, incoming.confidence) + (sources.size > 1? 0.08: 0));
+merged.confidence = Math.min(0.99, Math.max(existing.confidence || 0, incoming.confidence || 0) + (sources.size > 1? 0.08: 0));
 merged.needsReview =!merged.amount || merged.confidence < 0.7;
 merged.fingerprint = fingerprint(merged);
 return merged;
@@ -294,7 +302,7 @@ return { transactions, results};
 
 function summarize(transactions, yearMonth) {
 const rows = (transactions || []).filter(
-(tx) => tx.countsAsExpense && String(tx.occurredAt || "").startsWith(yearMonth)
+(tx) => tx.countsAsExpense && taipeiDay(tx.occurredAt).startsWith(yearMonth)
 );
 const byCategory = {};
 const byPayment = {};
@@ -316,12 +324,17 @@ function parseInvoiceAttachment(text) {
   for (const line of String(text || "").split(/\r?\n/)) {
     const invoiceNo = parseInvoiceNo(line);
     if (!invoiceNo) continue;
-    const cells = line.split(/[,|\t]/).map((c) => normalizeText(c)).filter(Boolean);
+    const cells = (line.match(/"([^"]*)"|[^,|\t]+/g) || [])
+      .map((c) => normalizeText(c.replace(/^"|"$/g, ""))).filter(Boolean);
     const dateCell = cells.find((c) => /20\d{2}[-/]\d{1,2}[-/]\d{1,2}/.test(c)) || "";
-    const amountCells = cells.filter((c) => /^[0-9,]+$/.test(c) && Number(c.replace(/,/g, "")) > 0);
+    // Exclude seller tax ids (8 digits) and the invoice's own digits.
+    const amountCells = cells.filter((c) => /^[0-9,]+$/.test(c)
+      && !/^[0-9]{8}$/.test(c.replace(/,/g, ""))
+      && Number(c.replace(/,/g, "")) > 0);
     const amount = amountCells.length ? Math.max(...amountCells.map((c) => Number(c.replace(/,/g, "")))) : parseAmount(line);
     const merchant = cells.find(
       (c) => c !== invoiceNo && c !== dateCell && !/^[0-9,]+$/.test(c) && !/20\d{2}[-/]/.test(c)
+        && !/^(統編|賣方|買方)/.test(c)
     ) || "";
     const items = cells.filter((c) => c !== merchant && c !== invoiceNo && c !== dateCell && !/^[0-9,]+$/.test(c));
     rows.push({
@@ -535,6 +548,19 @@ function parseQuickEntry(text, opts) {
     if (pattern.test(rest)) { currency = code; break; }
   }
 
+  // Strip matched card name/last4 first so 1234 is not read as the amount.
+  let cardId = "", cardLast4 = "";
+  for (const card of options.cards || []) {
+    const name = card && (card.name || card.label);
+    const last4 = card && String(card.last4 || card.cardLast4 || "");
+    if ((name && rest.includes(name)) || (last4 && rest.includes(last4))) {
+      cardId = card.id || ""; cardLast4 = last4;
+      if (name) rest = rest.split(name).join(" ");
+      if (last4) rest = rest.split(last4).join(" ");
+      break;
+    }
+  }
+
   // Numbers left in the text, with positions.
   const numbers = [...rest.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)]
     .map((m) => ({ raw: m[0], value: Number(m[0].replace(/,/g, "")), index: m.index }));
@@ -573,20 +599,7 @@ function parseQuickEntry(text, opts) {
   for (const [method, pattern] of QUICK_PAYMENT) {
     if (pattern.test(rest)) { paymentMethod = method; break; }
   }
-  let cardId = "";
-  let cardLast4 = "";
-  for (const card of options.cards || []) {
-    const name = card && (card.name || card.label);
-    const last4 = card && String(card.last4 || card.cardLast4 || "");
-    if ((name && rest.includes(name)) || (last4 && rest.includes(last4))) {
-      cardId = card.id || "";
-      cardLast4 = last4;
-      if (!paymentMethod) paymentMethod = "credit_card";
-      if (name) title = title.split(name).join(" ");
-      if (last4) title = title.split(last4).join(" ");
-      break;
-    }
-  }
+  if (cardId && !paymentMethod) paymentMethod = "credit_card";
 
   const isRefund = /退款|退貨|刷退|refund/i.test(rest);
   const mapped = mapLegacyCategory("", isRefund ? "refund" : "", rest);
@@ -743,7 +756,7 @@ function fixedExpenseAlerts(current, previous) {
   const before = {};
   for (const item of previous || []) {
     const name = item && (item.name || item.title || item.merchant);
-    if (name) before[name] = ledgerNum(item.amount) || 0;
+    if (name) before[name] = (before[name] || 0) + (ledgerNum(item.amount) || 0);
   }
   const alerts = [];
   for (const item of current || []) {
@@ -819,7 +832,9 @@ function ensureHeaders_(sheet, name) {
   }
 }
 
+var sheetCache_ = {};
 function sheet_(name) {
+  if (sheetCache_[name]) return sheetCache_[name];
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
@@ -827,7 +842,7 @@ function sheet_(name) {
     sheet.setFrozenRows(1);
   }
   ensureHeaders_(sheet, name);
-  return sheet;
+  return sheetCache_[name] = sheet;
 }
 
 // Run once manually after creating the Sheet, and again after redeploying
@@ -1048,11 +1063,20 @@ function writeTransaction_(input, existingRow) {
   return id;
 }
 
+var rawSeenCache_ = null;
 function rawSeen_(externalId) {
   if (!externalId) return false;
-  var values = sheet_("raw_events").getDataRange().getValues();
-  for (var r = 1; r < values.length; r++) if (values[r][3] === externalId) return true;
-  return false;
+  if (!rawSeenCache_) {
+    rawSeenCache_ = {};
+    var values = sheet_("raw_events").getDataRange().getValues();
+    for (var r = 1; r < values.length; r++) if (values[r][3]) rawSeenCache_[values[r][3]] = true;
+  }
+  return !!rawSeenCache_[externalId];
+}
+function hashText_(text) {
+  var h = 5381;
+  for (var i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
+  return h.toString(36);
 }
 
 function ingest_(inputs) {
@@ -1060,26 +1084,46 @@ function ingest_(inputs) {
   lock.waitLock(20000);
   try {
     var existing = readTransactions_();
-    var fresh = [];
+    var fresh = [], rawRows = [];
     inputs.forEach(function (input) {
+      // Shortcut resends carry no id: fall back to a content hash so the
+      // same notification text is only ingested once.
+      if (!input.externalId && (input.text || input.body)) {
+        input.externalId = "hash:" + hashText_(String(input.text || input.body));
+      }
       if (input.externalId && rawSeen_(input.externalId)) return;
-      sheet_("raw_events").appendRow([
+      if (input.externalId) rawSeenCache_[input.externalId] = true;
+      rawRows.push([
         Utilities.getUuid(), new Date().toISOString(), input.source || "",
         input.externalId || "", String(input.text || input.body || "").slice(0, 2000), "received",
       ]);
       fresh.push(input);
     });
+    if (rawRows.length) {
+      var rawSheet = sheet_("raw_events");
+      rawSheet.getRange(rawSheet.getLastRow() + 1, 1, rawRows.length, 6).setValues(rawRows);
+    }
     var result = processEvents(existing, fresh);
     var rowById = {};
     existing.forEach(function (tx) { rowById[tx.id] = tx.row; });
+    var queued = {};
+    sheet_("review_queue").getDataRange().getValues().forEach(function (row) {
+      if (row[1] && !row[4]) queued[row[1]] = true;
+    });
+    var reviewRows = [];
     result.results.forEach(function (r) {
       var tx = r.transaction;
       var id = writeTransaction_(tx, tx.id && rowById[tx.id] ? rowById[tx.id] : null);
       tx.id = id;
-      if (tx.needsReview) {
-        sheet_("review_queue").appendRow([Utilities.getUuid(), id, "low confidence or missing amount", new Date().toISOString(), ""]);
+      if (tx.needsReview && !queued[id]) {
+        queued[id] = true;
+        reviewRows.push([Utilities.getUuid(), id, "low confidence or missing amount", new Date().toISOString(), ""]);
       }
     });
+    if (reviewRows.length) {
+      var reviewSheet = sheet_("review_queue");
+      reviewSheet.getRange(reviewSheet.getLastRow() + 1, 1, reviewRows.length, 5).setValues(reviewRows);
+    }
     return result.results.map(function (r) {
       var t = r.transaction;
       var mapped = mapLegacyCategory(t.subCategory || t.category, t.kind, t);
@@ -1303,7 +1347,9 @@ function doPost(e) {
       var limit = Math.min(1000, Math.max(1, Number(body.limit) || 1000));
       return json_({
         ok: true, summary: summarize(all, month),
-        transactions: all.slice(-limit).reverse(),
+        transactions: all.slice().sort(function (a, b) {
+          return String(b.occurredAt).localeCompare(String(a.occurredAt));
+        }).slice(0, limit),
         review: all.filter(function (tx) { return tx.needsReview; }).slice(-1000),
       });
     }
@@ -1378,6 +1424,9 @@ function doPost(e) {
       return json_({ ok: true, gmail: scanGmail_(body.days || 3), einvoice: scanEinvoiceApi_() });
     }
     if (action === "confirm") {
+      var confirmLock = LockService.getScriptLock();
+      confirmLock.waitLock(20000);
+      try {
       var txs = readTransactions_();
       for (var i = 0; i < txs.length; i++) {
         if (txs[i].id === String(body.id || "")) {
@@ -1392,6 +1441,7 @@ function doPost(e) {
         }
       }
       return json_({ ok: false, error: "not found" });
+      } finally { confirmLock.releaseLock(); }
     }
   } catch (err) {
     return json_({ ok: false, error: String(err && err.message ? err.message : err) });

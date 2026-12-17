@@ -105,6 +105,7 @@ test("quick entry: plain, cash-prefixed, income, foreign currency", () => {
   // Card match by name / last4.
   const cards = [{ id: "c1", name: "玉山卡", last4: "1234" }];
   const byCard = parseQuickEntry("玉山卡全聯 356", { cards });
+  assert.equal(parseQuickEntry("玉山卡1234 全聯 356", { cards }).amount, 356);
   assert.equal(byCard.cardId, "c1");
   assert.equal(byCard.paymentMethod, "credit_card");
 });

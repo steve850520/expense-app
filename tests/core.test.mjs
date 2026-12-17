@@ -107,3 +107,12 @@ test("failed, preauth, OTP and ads are not expenses", () => {
     assert.equal(tx.countsAsExpense, false, text);
   }
 });
+
+test("amount ignores balance, invoice tax id is not an amount, Taipei day", async () => {
+  const { parseAmount, taipeiDay, isSameTransaction } = await import("../src/core.mjs");
+  assert.equal(parseAmount("餘額 NT$20,000 消費 NT$356"), 356);
+  assert.equal(parseInvoiceAttachment("2026/12/17,AB12345678,全聯,12345678,356,牛奶")[0].amount, 356);
+  assert.equal(taipeiDay("2026-12-16T17:00:00Z"), "2026-12-17");
+  assert.equal(isSameTransaction(
+    { invoiceNo: "AB12345678", amount: 100 }, { invoiceNo: "AB12345678", amount: 101 }), true);
+});

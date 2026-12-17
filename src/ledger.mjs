@@ -196,6 +196,19 @@ export function parseQuickEntry(text, opts) {
     if (pattern.test(rest)) { currency = code; break; }
   }
 
+  // Strip matched card name/last4 first so 1234 is not read as the amount.
+  let cardId = "", cardLast4 = "";
+  for (const card of options.cards || []) {
+    const name = card && (card.name || card.label);
+    const last4 = card && String(card.last4 || card.cardLast4 || "");
+    if ((name && rest.includes(name)) || (last4 && rest.includes(last4))) {
+      cardId = card.id || ""; cardLast4 = last4;
+      if (name) rest = rest.split(name).join(" ");
+      if (last4) rest = rest.split(last4).join(" ");
+      break;
+    }
+  }
+
   // Numbers left in the text, with positions.
   const numbers = [...rest.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)]
     .map((m) => ({ raw: m[0], value: Number(m[0].replace(/,/g, "")), index: m.index }));
@@ -234,20 +247,7 @@ export function parseQuickEntry(text, opts) {
   for (const [method, pattern] of QUICK_PAYMENT) {
     if (pattern.test(rest)) { paymentMethod = method; break; }
   }
-  let cardId = "";
-  let cardLast4 = "";
-  for (const card of options.cards || []) {
-    const name = card && (card.name || card.label);
-    const last4 = card && String(card.last4 || card.cardLast4 || "");
-    if ((name && rest.includes(name)) || (last4 && rest.includes(last4))) {
-      cardId = card.id || "";
-      cardLast4 = last4;
-      if (!paymentMethod) paymentMethod = "credit_card";
-      if (name) title = title.split(name).join(" ");
-      if (last4) title = title.split(last4).join(" ");
-      break;
-    }
-  }
+  if (cardId && !paymentMethod) paymentMethod = "credit_card";
 
   const isRefund = /退款|退貨|刷退|refund/i.test(rest);
   const mapped = mapLegacyCategory("", isRefund ? "refund" : "", rest);
@@ -404,7 +404,7 @@ export function fixedExpenseAlerts(current, previous) {
   const before = {};
   for (const item of previous || []) {
     const name = item && (item.name || item.title || item.merchant);
-    if (name) before[name] = ledgerNum(item.amount) || 0;
+    if (name) before[name] = (before[name] || 0) + (ledgerNum(item.amount) || 0);
   }
   const alerts = [];
   for (const item of current || []) {
