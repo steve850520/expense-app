@@ -1,6 +1,6 @@
 import { CATEGORY_GROUPS, mapLegacyCategory, parseQuickEntry, convertCurrency, installmentInfo, recommendCards, budgetStatus, fixedExpenseAlerts } from "./src/ledger.mjs";
 
-const PAYMENT_LABELS = { credit_card: "信用卡", bank_card: "銀行卡", line_pay: "LINE Pay", jkopay: "街口支付", pxpay_plus: "全支付", easycard: "悠遊卡", ipas: "一卡通", cash: "現金", bank_transfer: "銀行轉帳", unknown: "待確認" };
+const PAYMENT_LABELS = { credit_card: "信用卡", bank_card: "銀行卡", line_pay: "LINE Pay", jkopay: "街口支付", pxpay_plus: "全支付", easycard: "悠遊卡", ipas: "一卡通", cash: "現金", bank_transfer: "銀行轉帳", unknown: "支付方式未知" };
 const $ = (id) => document.getElementById(id);
 const settings = {
   get endpoint() { return localStorage.getItem("expense.endpoint") || ""; },
@@ -89,7 +89,7 @@ function monthTx(month, includeTravel) {
 }
 function cardName(tx) {
   const card = store.cards.find((c) => c.id === tx.cardId) || store.cards.find((c) => c.last4 && tx.cardLast4 && c.last4 === tx.cardLast4);
-  return card ? card.name : (PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod || "待確認");
+  return card ? card.name : (PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod || "支付方式未知");
 }
 
 // ---------- backend API (backward compatible: old backend lacks upsert/settings) ----------

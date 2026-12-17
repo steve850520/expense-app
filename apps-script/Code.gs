@@ -10,7 +10,7 @@ easycard: "悠遊卡",
 ipas: "一卡通",
 cash: "現金",
 bank_transfer: "銀行轉帳",
-unknown: "待確認",
+unknown: "支付方式未知",
 };
 
 const PAYMENT_PATTERNS = [
@@ -303,7 +303,7 @@ for (const tx of rows) {
 const value = tx.signedAmount!= null? tx.signedAmount: tx.amount || 0;
 total += value;
 byCategory[tx.category || "購物消費"] = (byCategory[tx.category || "購物消費"] || 0) + value;
-const label = PAYMENT_METHODS[tx.paymentMethod] || tx.paymentMethod || "待確認";
+const label = PAYMENT_METHODS[tx.paymentMethod] || tx.paymentMethod || "支付方式未知";
 byPayment[label] = (byPayment[label] || 0) + value;
 }
 return { yearMonth, total, count: rows.length, byCategory, byPayment};
