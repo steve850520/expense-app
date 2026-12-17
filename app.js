@@ -56,11 +56,12 @@ async function api(action, payload) {
   return data;
 }
 
-async function load() {
+async function load(autoSync) {
   $("endpointInput").value = settings.endpoint;
   $("tokenInput").value = settings.token;
   if (!settings.endpoint || !settings.token) { transactions = demo; $("modeLabel").textContent = "示範模式（假資料）"; render(); return; }
   try {
+    if (autoSync) { setStatus("更新中…"); await api("sync", { days: 3 }); }
     const data = await api("list", {});
     if (!data.ok) throw new Error(data.error || "load failed");
     transactions = data.transactions || [];
@@ -121,4 +122,5 @@ $("receiptInput").addEventListener("change", (event) => {
 });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js").catch(() => {});
-load();
+load(true);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(true); });
