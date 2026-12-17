@@ -1,6 +1,6 @@
-import { CATEGORY_GROUPS, mapLegacyCategory, parseQuickEntry, convertCurrency, installmentInfo, recommendCards, budgetStatus, fixedExpenseAlerts } from "./src/ledger.mjs";
+import { CATEGORY_GROUPS, mapLegacyCategory, parseQuickEntry, convertCurrency, installmentInfo, recommendCards, budgetStatus, fixedExpenseAlerts, invoiceLotteryInfo } from "./src/ledger.mjs";
 
-const PAYMENT_LABELS = { credit_card: "信用卡", bank_card: "銀行卡", line_pay: "LINE Pay", jkopay: "街口支付", pxpay_plus: "全支付", easycard: "悠遊卡", ipas: "一卡通", cash: "現金", bank_transfer: "銀行轉帳", unknown: "支付方式未知" };
+const PAYMENT_LABELS = { credit_card: "信用卡", bank_card: "銀行卡", line_pay: "LINE Pay", jkopay: "街口支付", pxpay_plus: "全支付", easycard: "悠遊卡", ipas: "一卡通", cash: "現金", company_points: "公司點數", bank_transfer: "銀行轉帳", unknown: "支付方式未知" };
 const $ = (id) => document.getElementById(id);
 const settings = {
   get endpoint() { return localStorage.getItem("expense.endpoint") || ""; },
@@ -242,6 +242,22 @@ function monthSpendByCard(month) {
   }
   return spend;
 }
+function renderInvoiceLottery() {
+  const info = invoiceLotteryInfo(todayStr());
+  const fmtDate = (d) => `${d.slice(0, 4)}/${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
+  const countIn = (p) => new Set(allTx()
+    .filter((t) => t.invoiceNo && t.date >= p.periodStart && t.date <= p.periodEnd)
+    .map((t) => t.invoiceNo)).size;
+  const row = (name, p) => {
+    const n = countIn(p);
+    const cls = p.status === "可領獎" ? "win" : p.status === "已過期" ? "expired" : "";
+    return `<div class="lotteryRow">
+      <div class="lotteryHead"><span>${name} ${p.rocYear}年${p.label}</span><span class="badge lotteryBadge ${cls}">${p.status}</span></div>
+      <div class="txMeta">開獎日 ${fmtDate(p.drawDate)}・領獎期限 ${fmtDate(p.claimDeadline)}${n ? `・已存發票 ${n} 張` : ""}</div>
+    </div>`;
+  };
+  $("invoiceLottery").innerHTML = row("本期", info.current) + row("上期", info.previous);
+}
 function renderHome() {
   const month = $("monthInput").value || monthStr();
   const includeTravel = $("includeTravel").checked;
@@ -255,6 +271,7 @@ function renderHome() {
     ["每日建議可花", s.dailySuggest == null ? "—" : money(s.dailySuggest)],
   ]);
   renderAlerts(month);
+  renderInvoiceLottery();
   // 6-month trend SVG bars
   const months = Array.from({ length: 6 }, (_, i) => shiftMonth(month, i - 5));
   const data = months.map((m) => ({ m, ...monthStats(m, includeTravel) }));

@@ -162,6 +162,7 @@ const QUICK_PAYMENT = [
   ["credit_card", /信用卡|刷卡|credit\s*card/i],
   ["bank_card", /金融卡|簽帳金融|debit/i],
   ["bank_transfer", /轉帳|匯款/i],
+  ["company_points", /公司點數/],
   ["cash", /現金|cash/i],
 ];
 
@@ -259,7 +260,7 @@ export function parseQuickEntry(text, opts) {
   }
 
   title = title
-    .replace(/line\s*pay|linepay|街口支付|街口|全支付|悠遊卡|一卡通|信用卡|金融卡|刷卡|現金|轉帳|匯款|cash/gi, " ")
+    .replace(/line\s*pay|linepay|街口支付|街口|全支付|悠遊卡|一卡通|信用卡|金融卡|刷卡|公司點數|現金|轉帳|匯款|cash/gi, " ")
     .replace(/日幣|日圓|日元|美金|美元|歐元|韓元|韓幣|人民幣|港幣|港元|英鎊|台幣|新台幣|円/gi, " ")
     .replace(/\b(jpy|usd|eur|krw|cny|rmb|hkd|gbp|twd|yen)\b/gi, " ")
     .replace(/nt\$|\$|元|匯率/gi, " ")
@@ -424,4 +425,44 @@ export function fixedExpenseAlerts(current, previous) {
     });
   }
   return alerts;
+}
+
+// Taiwan uniform-invoice lottery periods: two months per period
+// (Jan-Feb, Mar-Apr, ..., Nov-Dec). The draw is on the 25th of the month
+// after the period ends (e.g. Nov-Dec draws Jan 25 next year). Claim
+// deadlines follow the Ministry of Finance convention: Jan-Feb period
+// claims until Jul 5, Mar-Apr until Sep 5, May-Jun until Nov 5,
+// Jul-Aug until Jan 5 next year, Sep-Oct until Mar 5 next year,
+// Nov-Dec until May 5 next year. Pure string math, no timezone drift.
+export function invoiceLotteryInfo(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ""));
+  const year = m ? Number(m[1]) : new Date().getFullYear();
+  const month = m ? Number(m[2]) : new Date().getMonth() + 1;
+  const today = m ? String(dateStr) : `${year}-${String(month).padStart(2, "0")}-01`;
+  const fmt = (y, mo, d) => `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  const periodOf = (y, mo) => {
+    const startMonth = mo % 2 === 1 ? mo : mo - 1; // odd month starts a period
+    const endMonth = startMonth + 1;
+    // Draw: 25th of the month after the period ends.
+    const draw = endMonth === 12 ? fmt(y + 1, 1, 25) : fmt(y, endMonth + 1, 25);
+    // Claim deadline month = period start + 6 months, on the 5th
+    // (Jan-Feb -> Jul 5, ..., Nov-Dec -> May 5 next year).
+    const claimTotal = y * 12 + (startMonth - 1) + 6;
+    const claimDeadline = fmt(Math.floor(claimTotal / 12), claimTotal % 12 + 1, 5);
+    const status = today < draw ? "未開獎" : today <= claimDeadline ? "可領獎" : "已過期";
+    return {
+      label: `${startMonth}-${endMonth}月期`,
+      rocYear: y - 1911,
+      startMonth, endMonth,
+      periodStart: fmt(y, startMonth, 1),
+      periodEnd: fmt(y, endMonth, [31, (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][endMonth - 1]),
+      drawDate: draw,
+      claimDeadline,
+      status,
+    };
+  };
+  const current = periodOf(year, month);
+  const prevTotal = year * 12 + (month - 1) - 2;
+  const previous = periodOf(Math.floor(prevTotal / 12), prevTotal % 12 + 1);
+  return { current, previous };
 }

@@ -72,6 +72,14 @@ button.small{padding:7px 12px;font-size:13px;border-radius:9px}
 .kpi .label{color:var(--muted);font-size:13px;font-weight:600}
 .kpi .value{font-size:23px;font-weight:800;margin-top:5px;letter-spacing:.01em;font-variant-numeric:tabular-nums;word-break:break-all}
 
+/* 發票對獎卡 */
+.lotteryRow{padding:10px 0;border-bottom:1px solid var(--line)}
+.lotteryRow:last-child{border-bottom:0;padding-bottom:2px}
+.lotteryHead{display:flex;justify-content:space-between;align-items:center;gap:10px;font-weight:750}
+.lotteryBadge{margin-right:0}
+.lotteryBadge.win{background:linear-gradient(135deg,var(--teal2),var(--teal));color:#fff}
+.lotteryBadge.expired{background:var(--soft);color:var(--muted)}
+
 /* 警示與進度條 */
 .alert{border-radius:14px;padding:13px 15px;margin:10px 0;font-size:14px;font-weight:600;color:#17201e;border-left:5px solid var(--teal2)}
 .alert.yellow{background:#fef3c7;border-left-color:var(--yellow)}

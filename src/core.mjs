@@ -10,6 +10,7 @@ pxpay_plus: "全支付",
 easycard: "悠遊卡",
 ipas: "一卡通",
 cash: "現金",
+company_points: "公司點數",
 bank_transfer: "銀行轉帳",
 unknown: "支付方式未知",
 };
@@ -22,6 +23,7 @@ const PAYMENT_PATTERNS = [
 ["ipas", /一卡通|i\s*pass/i],
 ["credit_card", /信用卡|credit\s*card|刷卡|簽帳|卡號末|末四碼|末4碼/i],
 ["bank_card", /金融卡|簽帳金融|debit|銀行卡|存款帳戶扣款|帳戶扣款/i],
+["company_points", /公司點數/],
 ["cash", /現金|cash/i],
 ["bank_transfer", /轉帳|匯款|transfer/i],
 ];

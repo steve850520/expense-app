@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   CATEGORY_GROUPS, mapLegacyCategory, parseQuickEntry, convertCurrency,
-  installmentInfo, recommendCards, budgetStatus, fixedExpenseAlerts,
+  installmentInfo, recommendCards, budgetStatus, fixedExpenseAlerts, invoiceLotteryInfo,
 } from "../src/ledger.mjs";
 import { guessCategory } from "../src/core.mjs";
 
@@ -202,4 +202,30 @@ test("fixedExpenseAlerts fires at +20% or more", () => {
   assert.equal(alerts[0].previousAmount, 11000);
   assert.equal(alerts[0].increasePct, 20);
   assert.deepEqual(fixedExpenseAlerts([{ name: "新項目", amount: 999 }], []), []);
+});
+
+test("invoice lottery periods, draw dates and claim deadlines", () => {
+  const dec = invoiceLotteryInfo("2026-12-17");
+  assert.equal(dec.current.label, "11-12月期");
+  assert.equal(dec.current.rocYear, 115);
+  assert.equal(dec.current.drawDate, "2027-01-25");
+  assert.equal(dec.current.claimDeadline, "2027-05-05");
+  assert.equal(dec.current.status, "未開獎");
+  assert.equal(dec.previous.label, "9-10月期");
+  assert.equal(dec.previous.status, "可領獎");
+  assert.equal(dec.previous.claimDeadline, "2027-03-05");
+  const jan = invoiceLotteryInfo("2027-01-25");
+  assert.equal(jan.current.label, "1-2月期");
+  assert.equal(jan.current.drawDate, "2027-03-25");
+  assert.equal(jan.current.claimDeadline, "2027-07-05");
+  assert.equal(jan.previous.label, "11-12月期");
+  assert.equal(jan.previous.status, "可領獎");
+  assert.equal(invoiceLotteryInfo("2027-07-05").previous.claimDeadline, "2027-11-05");
+});
+
+test("quick entry recognizes company points payment", () => {
+  const tx = parseQuickEntry("公司點數 午餐 150");
+  assert.equal(tx.paymentMethod, "company_points");
+  assert.equal(tx.title, "午餐");
+  assert.equal(tx.amount, 150);
 });
