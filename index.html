@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="自動記帳">
+<title>自動記帳</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <h1>自動記帳</h1>
+  <p id="modeLabel">示範模式（假資料）</p>
+</header>
+<main>
+  <section class="card total">
+    <div class="label" id="monthLabel">本月支出</div>
+    <div class="amount" id="monthTotal">NT$0</div>
+    <div id="paymentBreakdown" class="muted"></div>
+    <div id="categoryBreakdown" class="muted"></div>
+  </section>
+
+  <section class="card">
+    <h2>現金快速補登</h2>
+    <p class="muted">沒有發票的現金消費，說一句或打一句就好，例如「現金雞排85」。拍收據會先進待確認，不會亂猜金額。</p>
+    <div class="row">
+      <input id="cashText" type="text" placeholder="現金雞排85" autocomplete="off">
+      <button id="voiceBtn" type="button">語音</button>
+      <button id="cashBtn" type="button">加入</button>
+    </div>
+    <div class="row">
+      <label class="fileLabel">拍收據<input id="receiptInput" type="file" accept="image/*" capture="environment" hidden></label>
+      <span id="receiptName" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="card" id="reviewCard" hidden>
+    <h2>待確認</h2>
+    <ul id="reviewList"></ul>
+  </section>
+
+  <section class="card">
+    <div class="row space">
+      <h2>最近紀錄</h2>
+      <button id="syncBtn" type="button">立即同步</button>
+    </div>
+    <ul id="txList"></ul>
+  </section>
+
+  <section class="card">
+    <h2>設定</h2>
+    <p class="muted">貼上你的 Apps Script 網址與個人 token。只存在這台裝置的瀏覽器，不會上傳到 GitHub。請勿把 token 分享給任何人。</p>
+    <input id="endpointInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+    <input id="tokenInput" type="password" placeholder="個人 token" autocomplete="off">
+    <div class="row">
+      <button id="saveSettingsBtn" type="button">儲存並載入</button>
+      <button id="clearSettingsBtn" type="button" class="ghost">清除</button>
+    </div>
+    <p id="status" class="muted" role="status"></p>
+  </section>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
