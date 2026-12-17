@@ -37,3 +37,20 @@
 - 全部以免費為主；任何要付費的部分，必須先問使用者並說明金額與用途，核准後才可進行。
 - 目前架構使用免費額度：Google Sheets、Apps Script、Gmail、GitHub Pages（公開 repo）。未使用付費服務。
 - 正式帳本已建立：「自動記帳帳本」，5 個分頁與表頭已寫入。Apps Script 部署仍需使用者在自己的 Google 帳號授權並自行設定 API_TOKEN。
+
+## 2026-12-17 下午更新（取代上方「未完成」第 1、2 項）
+- 正式帳本「自動記帳帳本」已建立，5 分頁與表頭驗證完成。
+- Apps Script 後端已由使用者部署，/exec 網址使用者已提供並驗證有正常回應（網址不寫入本檔；token 由使用者自行設定，勿索取）。
+- GitHub 已連接；程式已推上 repo。推送曾被拒，原因是 .github/workflows 檔需要 GitHub App 沒有的權限，拿掉該檔後推送成功——之後推程式不要包含 workflow 檔。
+- 使用者選擇：repo 改公開、用免費 GitHub Pages（不要 Cloudflare）。已改公開、Pages 已啟用（main / root），網頁驗證可正常打開（示範模式）。
+- 使用者已回報網頁「設定」完成（Apps Script 網址與自設 token 已貼上；token 勿索取）。
+- 財政部電子發票平台：使用者已開啟「寄送消費資訊」；目前選項只有每月寄送（無每週），已選每月並設定寄送通知信箱為其 Gmail。品名會在每月發票寄到後合併補上，刷卡/支付通知先即時記金額與商家。官方「統一發票兌獎」App 無法直接連接讀取，已向使用者說明。
+- iPhone 捷徑自動化步驟已給使用者（訊息包含「消費」與「扣款」各建一個，POST JSON：token/action=ingest/source=notification/text=訊息內容）；等待使用者設定完成後回報或截圖卡住的畫面。
+- 之後依序：用真實消費測試並微調解析、ZIP 發票附件解析。
+- 使用者沒有電腦，全部流程以手機操作為準。
+
+## 2026-12-17 記帳本擴充（在原程式上修改，未建新 Space）
+- 前端改為八分頁記帳本：總覽 KPI/6 個月趨勢/預算進度/結構與卡片佔比/提醒、快速記帳+完整表單（分期/多幣別/專案/範本/複製上筆）、明細搜尋/批次修改/編輯刪除/CSV/按日分組、信用卡庫/綁定/刷卡推薦、分類預算/固定支出追蹤、旅遊專案、年度總表（矩陣 🔺/Top5/卡片年度）、設定。分類改四大群組+收入，資金流動不計消費，含旅遊/僅日常切換。
+- 新增 src/ledger.mjs 純邏輯（分類對應、快速解析、匯率、分期、刷卡推薦、預算警示），前端與 Apps Script 共用；測試 28/28。
+- 後端新版：transactions 擴充至 31 欄（setup 自動補表頭）、upsert/delete/getSettings/saveSettings（settings 分塊）、list 上限 1000。**使用者需把新版 apps-script/Code.gs 貼回 Apps Script 部署新版本（URL/token 不變）並執行 setup()**；未更新前前端手動紀錄/卡片/預算/專案先存裝置本機，自動記帳照常。
+- Service worker 快取 v3。推送排除 .github/workflows/* 與 icons/*.png。

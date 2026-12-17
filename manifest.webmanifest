@@ -1,6 +1,6 @@
 {
-  "name": "自動記帳",
-  "short_name": "記帳",
+  "name": "記帳本",
+  "short_name": "記帳本",
   "lang": "zh-Hant",
   "start_url": ".",
   "display": "standalone",

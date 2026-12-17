@@ -26,13 +26,19 @@ const PAYMENT_PATTERNS = [
 ["bank_transfer", /轉帳|匯款|transfer/i],
 ];
 
+// Subcategory names from src/ledger.mjs CATEGORY_GROUPS. Order matters:
+// subscriptions before entertainment, telecom before housing utilities.
 const CATEGORY_RULES = [
-["餐飲", /餐|咖啡|飲料|便當|麥當勞|星巴克|超商|便利商店|7-?eleven|全家|萊爾富|ok超商|food|cafe/i],
-["交通", /捷運|公車|計程車|uber|加油|停車|高鐵|台鐵|悠遊|一卡通/i],
-["購物", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多/i],
-["醫療", /藥局|診所|醫院|牙醫/i],
-["娛樂", /電影|遊戲|steam|netflix|spotify|youtube/i],
-["生活繳費", /電費|水費|瓦斯|電信|中華電信|台灣大哥大|遠傳|房租|管理費/i],
+["通訊與訂閱", /電信|中華電信|台灣大哥大|遠傳|手機費|電話費|網路費|寬頻|訂閱|netflix|spotify|youtube|disney|icloud/i],
+["居住與水電", /電費|水費|瓦斯|水電|房租|租金|管理費|台電|自來水/i],
+["保險與稅費", /保險|保費|健保|勞保|所得稅|牌照稅|燃料稅/i],
+["旅遊住宿", /機票|飯店|旅館|酒店|住宿|民宿|旅行社|agoda|booking\.com|airbnb/i],
+["餐飲美食", /餐|咖啡|飲料|便當|雞排|拉麵|麥當勞|星巴克|超商|便利商店|7-?eleven|全家|萊爾富|ok超商|food|cafe/i],
+["交通與愛車", /捷運|公車|計程車|uber|加油|油錢|停車|高鐵|台鐵|悠遊|一卡通|修車|保養/i],
+["醫療保健", /藥局|診所|醫院|牙醫|掛號|保健/i],
+["休閒娛樂", /電影|遊戲|steam|演唱會|ktv/i],
+["投資與繳款", /股票|基金|證券|繳卡費|卡費/i],
+["購物消費", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多/i],
 ];
 
 export function normalizeText(value) {
@@ -128,7 +134,7 @@ const haystack = `${merchant || ""} ${(items || []).join(" ")}`;
 for (const [category, pattern] of CATEGORY_RULES) {
 if (pattern.test(haystack)) return category;
 }
-return "其他";
+return "購物消費";
 }
 
 function toIsoDate(value, fallback) {
@@ -180,6 +186,22 @@ confidence,
 needsReview:!amount || confidence < 0.7,
 rawText: text.slice(0, 2000),
 externalId: input.externalId || "",
+// Structured extras (quick entry / upsert) pass through untouched; the
+// backend fills defaults for anything missing. See src/ledger.mjs.
+title: input.title || merchant,
+mainCategory: input.mainCategory || "",
+subCategory: input.subCategory || "",
+project: input.project || "",
+note: input.note || "",
+currency: input.currency || "TWD",
+originalAmount: input.originalAmount!= null? input.originalAmount: amount,
+fxRate: input.fxRate!= null? input.fxRate: 1,
+cardId: input.cardId || "",
+isFixed: !!input.isFixed,
+installmentTotal: input.installmentTotal!= null? input.installmentTotal: null,
+installmentPeriods: input.installmentPeriods!= null? input.installmentPeriods: null,
+installmentIndex: input.installmentIndex!= null? input.installmentIndex: null,
+txType: input.txType || input.type || "",
 };
 }
 
@@ -231,7 +253,15 @@ incoming.paymentMethod!== "unknown" &&
 merged.paymentMethod = incoming.paymentMethod;
 merged.paymentInferred = false;
 }
-if (merged.category === "其他") merged.category = guessCategory(merged.merchant, merged.items);
+if (merged.category === "其他" || merged.category === "購物消費") merged.category = guessCategory(merged.merchant, merged.items);
+for (const key of ["mainCategory", "subCategory", "project", "note", "cardId", "txType"]) {
+if (!merged[key] && incoming[key]) merged[key] = incoming[key];
+}
+if ((!merged.currency || merged.currency === "TWD") && incoming.currency && incoming.currency !== "TWD") {
+merged.currency = incoming.currency;
+merged.originalAmount = incoming.originalAmount;
+merged.fxRate = incoming.fxRate;
+}
 merged.confidence = Math.min(0.99, Math.max(existing.confidence, incoming.confidence) + (sources.size > 1? 0.08: 0));
 merged.needsReview =!merged.amount || merged.confidence < 0.7;
 merged.fingerprint = fingerprint(merged);
@@ -273,7 +303,7 @@ let total = 0;
 for (const tx of rows) {
 const value = tx.signedAmount!= null? tx.signedAmount: tx.amount || 0;
 total += value;
-byCategory[tx.category || "其他"] = (byCategory[tx.category || "其他"] || 0) + value;
+byCategory[tx.category || "購物消費"] = (byCategory[tx.category || "購物消費"] || 0) + value;
 const label = PAYMENT_METHODS[tx.paymentMethod] || tx.paymentMethod || "待確認";
 byPayment[label] = (byPayment[label] || 0) + value;
 }

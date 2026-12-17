@@ -25,13 +25,19 @@ const PAYMENT_PATTERNS = [
 ["bank_transfer", /轉帳|匯款|transfer/i],
 ];
 
+// Subcategory names from src/ledger.mjs CATEGORY_GROUPS. Order matters:
+// subscriptions before entertainment, telecom before housing utilities.
 const CATEGORY_RULES = [
-["餐飲", /餐|咖啡|飲料|便當|麥當勞|星巴克|超商|便利商店|7-?eleven|全家|萊爾富|ok超商|food|cafe/i],
-["交通", /捷運|公車|計程車|uber|加油|停車|高鐵|台鐵|悠遊|一卡通/i],
-["購物", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多/i],
-["醫療", /藥局|診所|醫院|牙醫/i],
-["娛樂", /電影|遊戲|steam|netflix|spotify|youtube/i],
-["生活繳費", /電費|水費|瓦斯|電信|中華電信|台灣大哥大|遠傳|房租|管理費/i],
+["通訊與訂閱", /電信|中華電信|台灣大哥大|遠傳|手機費|電話費|網路費|寬頻|訂閱|netflix|spotify|youtube|disney|icloud/i],
+["居住與水電", /電費|水費|瓦斯|水電|房租|租金|管理費|台電|自來水/i],
+["保險與稅費", /保險|保費|健保|勞保|所得稅|牌照稅|燃料稅/i],
+["旅遊住宿", /機票|飯店|旅館|酒店|住宿|民宿|旅行社|agoda|booking\.com|airbnb/i],
+["餐飲美食", /餐|咖啡|飲料|便當|雞排|拉麵|麥當勞|星巴克|超商|便利商店|7-?eleven|全家|萊爾富|ok超商|food|cafe/i],
+["交通與愛車", /捷運|公車|計程車|uber|加油|油錢|停車|高鐵|台鐵|悠遊|一卡通|修車|保養/i],
+["醫療保健", /藥局|診所|醫院|牙醫|掛號|保健/i],
+["休閒娛樂", /電影|遊戲|steam|演唱會|ktv/i],
+["投資與繳款", /股票|基金|證券|繳卡費|卡費/i],
+["購物消費", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多/i],
 ];
 
 function normalizeText(value) {
@@ -127,7 +133,7 @@ const haystack = `${merchant || ""} ${(items || []).join(" ")}`;
 for (const [category, pattern] of CATEGORY_RULES) {
 if (pattern.test(haystack)) return category;
 }
-return "其他";
+return "購物消費";
 }
 
 function toIsoDate(value, fallback) {
@@ -179,6 +185,22 @@ confidence,
 needsReview:!amount || confidence < 0.7,
 rawText: text.slice(0, 2000),
 externalId: input.externalId || "",
+// Structured extras (quick entry / upsert) pass through untouched; the
+// backend fills defaults for anything missing. See src/ledger.mjs.
+title: input.title || merchant,
+mainCategory: input.mainCategory || "",
+subCategory: input.subCategory || "",
+project: input.project || "",
+note: input.note || "",
+currency: input.currency || "TWD",
+originalAmount: input.originalAmount!= null? input.originalAmount: amount,
+fxRate: input.fxRate!= null? input.fxRate: 1,
+cardId: input.cardId || "",
+isFixed: !!input.isFixed,
+installmentTotal: input.installmentTotal!= null? input.installmentTotal: null,
+installmentPeriods: input.installmentPeriods!= null? input.installmentPeriods: null,
+installmentIndex: input.installmentIndex!= null? input.installmentIndex: null,
+txType: input.txType || input.type || "",
 };
 }
 
@@ -230,7 +252,15 @@ incoming.paymentMethod!== "unknown" &&
 merged.paymentMethod = incoming.paymentMethod;
 merged.paymentInferred = false;
 }
-if (merged.category === "其他") merged.category = guessCategory(merged.merchant, merged.items);
+if (merged.category === "其他" || merged.category === "購物消費") merged.category = guessCategory(merged.merchant, merged.items);
+for (const key of ["mainCategory", "subCategory", "project", "note", "cardId", "txType"]) {
+if (!merged[key] && incoming[key]) merged[key] = incoming[key];
+}
+if ((!merged.currency || merged.currency === "TWD") && incoming.currency && incoming.currency !== "TWD") {
+merged.currency = incoming.currency;
+merged.originalAmount = incoming.originalAmount;
+merged.fxRate = incoming.fxRate;
+}
 merged.confidence = Math.min(0.99, Math.max(existing.confidence, incoming.confidence) + (sources.size > 1? 0.08: 0));
 merged.needsReview =!merged.amount || merged.confidence < 0.7;
 merged.fingerprint = fingerprint(merged);
@@ -272,7 +302,7 @@ let total = 0;
 for (const tx of rows) {
 const value = tx.signedAmount!= null? tx.signedAmount: tx.amount || 0;
 total += value;
-byCategory[tx.category || "其他"] = (byCategory[tx.category || "其他"] || 0) + value;
+byCategory[tx.category || "購物消費"] = (byCategory[tx.category || "購物消費"] || 0) + value;
 const label = PAYMENT_METHODS[tx.paymentMethod] || tx.paymentMethod || "待確認";
 byPayment[label] = (byPayment[label] || 0) + value;
 }
@@ -307,6 +337,434 @@ function parseInvoiceAttachment(text) {
   return rows;
 }
 
+// Pure ledger logic: categories, quick entry, currency, installments,
+// card recommendation, budgets. No imports and no Node/browser/Apps Script
+// APIs, so it works in the browser, in Node tests, and embedded into
+// Apps Script by scripts/build-apps-script.mjs (exports stripped there).
+
+const CATEGORY_GROUPS = {
+  "固定支出": ["居住與水電", "通訊與訂閱", "保險與稅費"],
+  "變動支出": ["餐飲美食", "交通與愛車", "購物消費", "休閒娛樂", "醫療保健"],
+  "專案支出": ["旅遊住宿"],
+  "資金流動": ["投資與繳款"],
+  "收入": ["薪資獎金", "投資股息", "副業收入", "退款/回饋", "其他進帳"],
+};
+
+// subCategory -> mainCategory, derived from CATEGORY_GROUPS.
+const SUB_TO_MAIN = {};
+for (const [main, subs] of Object.entries(CATEGORY_GROUPS)) {
+  for (const sub of subs) SUB_TO_MAIN[sub] = main;
+}
+
+const LEGACY_CATEGORY = {
+  "餐飲": "餐飲美食",
+  "交通": "交通與愛車",
+  "購物": "購物消費",
+  "醫療": "醫療保健",
+  "娛樂": "休閒娛樂",
+  // "生活繳費" and "其他" are resolved by keyword below.
+};
+
+// Keyword rules, most specific first: [subCategory, type, pattern].
+// type is expense | income | fund here (refund is handled separately).
+const LEDGER_RULES = [
+  ["薪資獎金", "income", /薪水|薪資|獎金|年終|salary|bonus/i],
+  ["投資股息", "income", /股息|配息|股利|利息|dividend/i],
+  ["副業收入", "income", /副業|接案|兼職|外快|稿費|分潤/],
+  ["其他進帳", "income", /紅包|中獎|獎學金|補助|退稅/],
+  ["投資與繳款", "fund", /繳卡費|信用卡.*(繳款|還款|扣繳)|卡費|股票|基金|證券|投資|儲值|加值|提款|轉帳|匯款|繳貸款|還貸款/],
+  ["旅遊住宿", "expense", /機票|飯店|旅館|酒店|住宿|民宿|旅遊|旅行|agoda|booking\.com|airbnb|expedia/i],
+  ["保險與稅費", "expense", /保險|保費|健保|勞保|稅|牌照稅|燃料稅|所得稅/],
+  ["通訊與訂閱", "expense", /電信|中華電信|台灣大哥大|遠傳|亞太|手機費|電話費|網路費|寬頻|光纖|訂閱|netflix|spotify|youtube|disney|icloud|google one|chatgpt|會員費/i],
+  ["居住與水電", "expense", /房租|租金|管理費|電費|水費|瓦斯|水電|台電|自來水/],
+  ["餐飲美食", "expense", /午餐|晚餐|早餐|宵夜|餐廳|餐飲|便當|雞排|拉麵|麵|飯|咖啡|飲料|手搖|奶茶|星巴克|麥當勞|肯德基|超商|便利商店|7-?eleven|全家|萊爾富|小吃|火鍋|燒烤|壽司|披薩|漢堡|food|cafe|restaurant/i],
+  ["交通與愛車", "expense", /捷運|公車|計程車|uber|加油|油錢|停車|高鐵|台鐵|火車|悠遊卡|一卡通|過路費|etc|修車|保養|輪胎/i],
+  ["醫療保健", "expense", /藥局|診所|醫院|牙醫|看醫生|掛號|保健|維他命|眼鏡|醫療|復健/i],
+  ["休閒娛樂", "expense", /電影|遊戲|steam|演唱會|展覽|ktv|唱歌|玩具|書|漫畫|娛樂/i],
+  ["購物消費", "expense", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多|衣服|鞋|包包|購物|買/i],
+];
+
+function ledgerText(value) {
+  if (Array.isArray(value)) return value.filter(Boolean).join(" ");
+  if (value && typeof value === "object") {
+    return [value.merchant, value.title, value.name, ledgerText(value.items), value.note]
+      .filter(Boolean).join(" ");
+  }
+  return String(value == null ? "" : value);
+}
+
+function ledgerNum(value) {
+  const n = Number(String(value == null ? "" : value).replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+function ledgerRound2(n) {
+  return Math.round(n * 100) / 100;
+}
+
+// Map an old category / kind onto the new two-level categories.
+// Third arg may be a merchant string, an items array, or {merchant, items}.
+// Returns { mainCategory, subCategory, type: 'expense'|'income'|'fund' }.
+// Note: a refund returns type 'expense' (it nets against spending and
+// countsAsExpense) while displaying under 收入/退款/回饋; the backend
+// stores tx_type 'refund' for it so the sign is preserved.
+function mapLegacyCategory(category, kind, merchantOrItems) {
+  const cat = String(category || "").trim();
+  const k = String(kind || "").trim().toLowerCase();
+  const haystack = `${cat} ${ledgerText(merchantOrItems)}`;
+
+  if (k === "refund" || cat === "退款/回饋") {
+    return { mainCategory: "收入", subCategory: "退款/回饋", type: "expense" };
+  }
+  if (["card_payment", "transfer", "atm", "atm_withdrawal", "topup",
+       "failed", "hold", "otp", "ignore"].includes(k)) {
+    return { mainCategory: "資金流動", subCategory: "投資與繳款", type: "fund" };
+  }
+  if (SUB_TO_MAIN[cat]) {
+    const mainCategory = SUB_TO_MAIN[cat];
+    const type = mainCategory === "收入" ? "income"
+      : mainCategory === "資金流動" ? "fund" : "expense";
+    return { mainCategory, subCategory: cat, type };
+  }
+  if (k === "income") {
+    for (const [sub, type, pattern] of LEDGER_RULES) {
+      if (type === "income" && pattern.test(haystack)) {
+        return { mainCategory: "收入", subCategory: sub, type: "income" };
+      }
+    }
+    return { mainCategory: "收入", subCategory: "其他進帳", type: "income" };
+  }
+  if (LEGACY_CATEGORY[cat]) {
+    // 娛樂 that is really a subscription (Netflix/Spotify…) is fixed spend.
+    if (cat === "娛樂" && /netflix|spotify|youtube|disney|訂閱/i.test(haystack)) {
+      return { mainCategory: "固定支出", subCategory: "通訊與訂閱", type: "expense" };
+    }
+    const subCategory = LEGACY_CATEGORY[cat];
+    return { mainCategory: SUB_TO_MAIN[subCategory], subCategory, type: "expense" };
+  }
+  // 生活繳費 / 其他 / unknown: decide by keyword, else generic shopping.
+  for (const [sub, type, pattern] of LEDGER_RULES) {
+    if (pattern.test(haystack)) {
+      return { mainCategory: SUB_TO_MAIN[sub], subCategory: sub, type };
+    }
+  }
+  if (cat === "生活繳費") {
+    return { mainCategory: "固定支出", subCategory: "居住與水電", type: "expense" };
+  }
+  return { mainCategory: "變動支出", subCategory: "購物消費", type: "expense" };
+}
+
+function convertCurrency(originalAmount, fxRate) {
+  const amount = ledgerNum(originalAmount);
+  const rate = ledgerNum(fxRate);
+  if (amount == null || rate == null || rate <= 0) return null;
+  return Math.round(amount * rate);
+}
+
+// 1-based index. Remainder goes to the last period, e.g. 10000/3 =
+// 3333, 3333, 3334. remaining* describe what is left AFTER this period.
+function installmentInfo(total, periods, index) {
+  const totalAmount = Math.round(ledgerNum(total) || 0);
+  const count = Math.max(1, Math.floor(ledgerNum(periods) || 1));
+  const current = Math.min(count, Math.max(1, Math.floor(ledgerNum(index) || 1)));
+  const base = Math.floor(totalAmount / count);
+  const currentAmount = current === count ? totalAmount - base * (count - 1) : base;
+  const paidThroughCurrent = current === count ? totalAmount : base * current;
+  return {
+    currentAmount,
+    periodAmount: currentAmount,
+    remainingPeriods: count - current,
+    remainingAmount: totalAmount - paidThroughCurrent,
+    total: totalAmount,
+    periods: count,
+    index: current,
+  };
+}
+
+const CURRENCY_WORDS = [
+  ["JPY", /日幣|日圓|日元|円|jpy|yen/i],
+  ["USD", /美金|美元|usd/i],
+  ["EUR", /歐元|eur/i],
+  ["KRW", /韓元|韓幣|krw/i],
+  ["CNY", /人民幣|cny|rmb/i],
+  ["HKD", /港幣|港元|hkd/i],
+  ["GBP", /英鎊|gbp/i],
+  ["TWD", /台幣|新台幣|twd|nt\$/i],
+];
+
+const QUICK_PAYMENT = [
+  ["line_pay", /line\s*pay|linepay/i],
+  ["jkopay", /街口|jko\s*pay/i],
+  ["pxpay_plus", /全支付|pxpay/i],
+  ["easycard", /悠遊卡|easycard/i],
+  ["ipas", /一卡通|i\s*pass/i],
+  ["credit_card", /信用卡|刷卡|credit\s*card/i],
+  ["bank_card", /金融卡|簽帳金融|debit/i],
+  ["bank_transfer", /轉帳|匯款/i],
+  ["cash", /現金|cash/i],
+];
+
+// Parse one-line quick entries such as:
+//   「午餐 150」「現金雞排85」「薪水 50000」「日幣拉麵 1200 JPY 0.21」
+// opts: { usualPaymentMethod, cards?: [{id, name, last4}] }
+// A foreign amount without an fx rate returns amount: null (needsReview).
+function parseQuickEntry(text, opts) {
+  const options = opts || {};
+  let rest = String(text || "")
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/，/g, ",")
+    .trim();
+
+  let note = "";
+  const noteMatch = rest.match(/(?:備註|note)[:：]\s*(.+)$/i) || rest.match(/#\s*(\S.*)$/);
+  if (noteMatch) {
+    note = noteMatch[1].trim();
+    rest = rest.slice(0, noteMatch.index).trim();
+  }
+
+  // Explicit fx rate: 匯率0.21 / @0.21 / x32
+  let fxRate = null;
+  const fxMatch = rest.match(/(?:匯率|fx|rate|@|×|(?:^|\s)x(?=\s*[0-9]))\s*([0-9]+(?:\.[0-9]+)?)/i);
+  if (fxMatch) {
+    fxRate = Number(fxMatch[1]);
+    rest = (rest.slice(0, fxMatch.index) + " " + rest.slice(fxMatch.index + fxMatch[0].length)).trim();
+  }
+
+  let currency = "TWD";
+  for (const [code, pattern] of CURRENCY_WORDS) {
+    if (pattern.test(rest)) { currency = code; break; }
+  }
+
+  // Numbers left in the text, with positions.
+  const numbers = [...rest.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)]
+    .map((m) => ({ raw: m[0], value: Number(m[0].replace(/,/g, "")), index: m.index }));
+
+  let originalAmount = null;
+  if (numbers.length) {
+    if (currency !== "TWD" && fxRate == null && numbers.length >= 2) {
+      // 「1200 JPY 0.21」/「USD 50 32」: first number is the amount,
+      // the trailing one is the fx rate.
+      originalAmount = numbers[0].value;
+      fxRate = numbers[numbers.length - 1].value;
+      numbers.splice(numbers.length - 1, 1);
+      numbers.splice(0, 1);
+    } else {
+      // Prefer the largest / last plausible amount; drop it from the title.
+      const pick = numbers.reduce((a, b) => (b.value >= a.value ? b : a));
+      originalAmount = pick.value;
+      numbers.splice(numbers.indexOf(pick), 1);
+    }
+  }
+  // Remove consumed number tokens (amount + fx) from the title text.
+  let title = rest;
+  const consumed = [];
+  if (originalAmount != null) consumed.push(originalAmount);
+  if (fxRate != null && currency !== "TWD") consumed.push(fxRate);
+  for (const value of consumed) {
+    let removed = false;
+    title = title.replace(/[0-9][0-9,]*(?:\.[0-9]+)?/g, (token) => {
+      if (!removed && Number(token.replace(/,/g, "")) === value) { removed = true; return " "; }
+      return token;
+    });
+  }
+
+  // Payment method: explicit keyword > matched card > usual > default.
+  let paymentMethod = "";
+  for (const [method, pattern] of QUICK_PAYMENT) {
+    if (pattern.test(rest)) { paymentMethod = method; break; }
+  }
+  let cardId = "";
+  let cardLast4 = "";
+  for (const card of options.cards || []) {
+    const name = card && (card.name || card.label);
+    const last4 = card && String(card.last4 || card.cardLast4 || "");
+    if ((name && rest.includes(name)) || (last4 && rest.includes(last4))) {
+      cardId = card.id || "";
+      cardLast4 = last4;
+      if (!paymentMethod) paymentMethod = "credit_card";
+      if (name) title = title.split(name).join(" ");
+      if (last4) title = title.split(last4).join(" ");
+      break;
+    }
+  }
+
+  const isRefund = /退款|退貨|刷退|refund/i.test(rest);
+  const mapped = mapLegacyCategory("", isRefund ? "refund" : "", rest);
+  // mapLegacyCategory with no kind already keyword-infers income/fund/expense.
+  const type = isRefund ? "refund" : mapped.type;
+  if (!paymentMethod) {
+    paymentMethod = options.usualPaymentMethod
+      || (type === "income" || type === "fund" ? "bank_transfer" : "cash");
+  }
+
+  title = title
+    .replace(/line\s*pay|linepay|街口支付|街口|全支付|悠遊卡|一卡通|信用卡|金融卡|刷卡|現金|轉帳|匯款|cash/gi, " ")
+    .replace(/日幣|日圓|日元|美金|美元|歐元|韓元|韓幣|人民幣|港幣|港元|英鎊|台幣|新台幣|円/gi, " ")
+    .replace(/\b(jpy|usd|eur|krw|cny|rmb|hkd|gbp|twd|yen)\b/gi, " ")
+    .replace(/nt\$|\$|元|匯率/gi, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s,，。:：\-]+|[\s,，。:：\-]+$/g, "")
+    .trim();
+  if (!title) title = mapped.subCategory;
+
+  const isForeign = currency !== "TWD";
+  const amount = originalAmount == null ? null
+    : isForeign ? convertCurrency(originalAmount, fxRate)
+    : Math.round(originalAmount);
+
+  return {
+    title,
+    merchant: title,
+    amount,
+    originalAmount,
+    currency,
+    fxRate: isForeign ? fxRate : 1,
+    type,
+    mainCategory: mapped.mainCategory,
+    subCategory: mapped.subCategory,
+    category: mapped.subCategory,
+    paymentMethod,
+    cardId,
+    cardLast4,
+    note,
+    needsReview: amount == null,
+  };
+}
+
+function ledgerRate(value) {
+  const n = ledgerNum(value);
+  if (n == null) return null;
+  // Accept both 0.03 and 3 (percent) spellings.
+  return n > 1 ? n / 100 : n;
+}
+
+function ledgerExpiryKey(card) {
+  const raw = String(card.expiry || card.expiryDate || card.expiresAt || card.validUntil || "").trim();
+  if (!raw) return "";
+  let m = raw.match(/^(\d{4})[-/](\d{1,2})(?:[-/](\d{1,2}))?/);
+  if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${(m[3] || "31").padStart(2, "0")}`;
+  m = raw.match(/^(\d{1,2})[-/](\d{2})$/); // MM/YY as printed on cards
+  if (m) return `20${m[2]}-${m[1].padStart(2, "0")}-31`;
+  return "";
+}
+
+// Rank cards for one purchase. Card fields (aliases accepted):
+//   { id, name, disabled|enabled|active, expiry (YYYY-MM[-DD] or MM/YY),
+//     rates: { general, overseas, <channel>: rate }, rate|rewardRate,
+//     overseasRate, overseasFee|foreignFee, rewardCap|cap|monthlyCap }
+// Rates/fees may be decimals (0.03) or percents (3).
+// opts: { amount, channel, overseas, monthSpendByCard: {cardId: spend}, today }
+// Returns [{ card, netRate, reward, capRemaining, reason }] best first.
+// capRemaining is null when the card has no cap.
+function recommendCards(cards, opts) {
+  const options = opts || {};
+  const amount = ledgerNum(options.amount) || 0;
+  const todayRaw = options.today ? new Date(options.today) : new Date();
+  const today = Number.isNaN(todayRaw.getTime())
+    ? new Date().toISOString().slice(0, 10)
+    : todayRaw.toISOString().slice(0, 10);
+  const spendByCard = options.monthSpendByCard || {};
+
+  const ranked = [];
+  for (const card of cards || []) {
+    if (!card) continue;
+    if (card.disabled || card.enabled === false || card.active === false) continue;
+    if (/disabled|inactive|停用/i.test(String(card.status || ""))) continue;
+    const expiry = ledgerExpiryKey(card);
+    // YYYY-MM expiry is valid through that month; a full date through that day.
+    const rawExpiry = String(card.expiry || card.expiryDate || card.expiresAt || card.validUntil || "");
+    const expired = expiry && (/^\d{4}[-/]\d{1,2}$/.test(rawExpiry.trim())
+      ? today.slice(0, 7) > expiry.slice(0, 7)
+      : today > expiry);
+    if (expired) continue;
+
+    const rates = card.rates || card.channelRates || {};
+    let rate = null;
+    let rateLabel = "一般回饋";
+    if (options.channel && rates[options.channel] != null) {
+      rate = ledgerRate(rates[options.channel]);
+      rateLabel = `${options.channel} 回饋`;
+    } else if (options.overseas && (rates.overseas != null || card.overseasRate != null)) {
+      rate = ledgerRate(rates.overseas != null ? rates.overseas : card.overseasRate);
+      rateLabel = "海外回饋";
+    } else {
+      rate = ledgerRate(rates.general != null ? rates.general
+        : rates.default != null ? rates.default
+        : card.rate != null ? card.rate
+        : card.rewardRate != null ? card.rewardRate
+        : card.cashbackRate);
+    }
+    if (rate == null) rate = 0;
+
+    const fee = options.overseas
+      ? (ledgerRate(card.overseasFee != null ? card.overseasFee : card.foreignFee) || 0)
+      : 0;
+    const netRate = Math.round((rate - fee) * 1e6) / 1e6;
+
+    const cap = ledgerNum(card.rewardCap != null ? card.rewardCap
+      : card.cap != null ? card.cap : card.monthlyCap);
+    let capRemaining = null;
+    if (cap != null && cap > 0) {
+      const monthSpend = ledgerNum(
+        spendByCard[card.id] != null ? spendByCard[card.id]
+        : spendByCard[card.name] != null ? spendByCard[card.name]
+        : card.last4 != null ? spendByCard[card.last4] : null) || 0;
+      capRemaining = Math.max(0, ledgerRound2(cap - monthSpend * rate));
+    }
+    let reward = amount * netRate;
+    if (capRemaining != null) reward = Math.min(reward, capRemaining);
+    reward = ledgerRound2(reward);
+
+    const pct = (r) => `${ledgerRound2(r * 100)}%`;
+    let reason = fee
+      ? `${rateLabel} ${pct(rate)} − 海外手續費 ${pct(fee)} = 淨 ${pct(netRate)}`
+      : `${rateLabel} ${pct(rate)}`;
+    reason += `，預估回饋 NT$${reward}`;
+    if (capRemaining != null) {
+      reason += capRemaining <= 0 ? "（本月回饋上限已滿）" : `（回饋上限剩 NT$${capRemaining}）`;
+    }
+    ranked.push({ card, netRate, reward, capRemaining, reason });
+  }
+  ranked.sort((a, b) => b.reward - a.reward || b.netRate - a.netRate);
+  return ranked;
+}
+
+function budgetStatus(spent, budget) {
+  const limit = ledgerNum(budget);
+  if (limit == null || limit <= 0) return { pct: 0, level: "none" };
+  const pct = Math.round(((ledgerNum(spent) || 0) / limit) * 1000) / 10;
+  const level = pct >= 100 ? "red" : pct >= 80 ? "yellow" : "green";
+  return { pct, level };
+}
+
+// current/previous: [{ name|title|merchant, amount }]. Alert when an item
+// present in both rose by >= 20%.
+function fixedExpenseAlerts(current, previous) {
+  const before = {};
+  for (const item of previous || []) {
+    const name = item && (item.name || item.title || item.merchant);
+    if (name) before[name] = ledgerNum(item.amount) || 0;
+  }
+  const alerts = [];
+  for (const item of current || []) {
+    const name = item && (item.name || item.title || item.merchant);
+    const amount = item ? ledgerNum(item.amount) : null;
+    const previousAmount = name ? before[name] : null;
+    if (!name || amount == null || !previousAmount || previousAmount <= 0) continue;
+    if (amount < previousAmount * 1.2) continue;
+    const increasePct = Math.round(((amount - previousAmount) / previousAmount) * 1000) / 10;
+    alerts.push({
+      name,
+      amount,
+      previousAmount,
+      increase: amount - previousAmount,
+      increasePct,
+      message: `${name} 從 NT$${previousAmount} 漲到 NT$${amount}（+${increasePct}%）`,
+    });
+  }
+  return alerts;
+}
+
 // Google Apps Script backend. This file is concatenated after src/core.mjs
 // (exports stripped) by scripts/build-apps-script.mjs into apps-script/Code.gs.
 // Secrets live ONLY in Script Properties, never in this repo:
@@ -316,7 +774,10 @@ function parseInvoiceAttachment(text) {
 //   CARRIER_VERIFY       optional carrier verification code
 
 var SHEETS = {
-  transactions: ["id", "occurred_at", "amount", "signed_amount", "merchant", "items", "category", "payment_method", "card_last4", "invoice_no", "kind", "counts_as_expense", "confidence", "needs_review", "sources", "fingerprint", "created_at", "updated_at"],
+  transactions: ["id", "occurred_at", "amount", "signed_amount", "merchant", "items", "category", "payment_method", "card_last4", "invoice_no", "kind", "counts_as_expense", "confidence", "needs_review", "sources", "fingerprint", "created_at", "updated_at",
+    "main_category", "subcategory", "project", "note", "currency", "original_amount",
+    "fx_rate", "card_id", "is_fixed", "installment_total", "installment_periods",
+    "installment_index", "tx_type"],
   raw_events: ["id", "received_at", "source", "external_id", "raw_text", "status"],
   review_queue: ["id", "transaction_id", "reason", "created_at", "resolved_at"],
   rules: ["keyword", "category", "payment_method"],
@@ -339,18 +800,38 @@ function tokenOk_(provided) {
   return diff === 0;
 }
 
+function ensureHeaders_(sheet, name) {
+  var headers = SHEETS[name];
+  if (sheet.getMaxColumns() < headers.length) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), headers.length - sheet.getMaxColumns());
+  }
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    sheet.setFrozenRows(1);
+    return;
+  }
+  var lastCol = Math.max(sheet.getLastColumn(), 1);
+  var current = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+  var missing = headers.filter(function (h) { return current.indexOf(h) === -1; });
+  if (missing.length) {
+    // Append-only migration: existing columns/data are never moved.
+    sheet.getRange(1, lastCol + 1, 1, missing.length).setValues([missing]);
+  }
+}
+
 function sheet_(name) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ss.getSheetByName(name);
   if (!sheet) {
     sheet = ss.insertSheet(name);
-    sheet.appendRow(SHEETS[name]);
     sheet.setFrozenRows(1);
   }
+  ensureHeaders_(sheet, name);
   return sheet;
 }
 
-// Run once manually from the Apps Script editor after creating the Sheet.
+// Run once manually after creating the Sheet, and again after redeploying
+// a version with new columns (it only appends missing headers).
 function setup() {
   Object.keys(SHEETS).forEach(sheet_);
   return "sheets ready";
@@ -365,6 +846,21 @@ function installTriggers() {
   return "trigger installed";
 }
 
+function boolCell_(value) {
+  return value === true || value === "TRUE" || value === "true" || value === 1;
+}
+
+function numCell_(value) {
+  if (value === "" || value == null) return null;
+  var n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function isoCell_(value) {
+  if (value instanceof Date) return value.toISOString();
+  return value == null ? "" : String(value);
+}
+
 function readTransactions_() {
   var sheet = sheet_("transactions");
   var values = sheet.getDataRange().getValues();
@@ -372,15 +868,36 @@ function readTransactions_() {
   for (var r = 1; r < values.length; r++) {
     var v = values[r];
     if (!v[0]) continue;
+    var merchant = v[4] || "";
+    var items = v[5] ? String(v[5]).split("、") : [];
+    var kind = v[10] || "expense";
+    // Legacy rows have blank extras: derive them from category/kind so the
+    // frontend always sees the new two-level categories and tx_type.
+    var mapped = mapLegacyCategory(v[6] || "", kind, { merchant: merchant, items: items });
+    var subCategory = v[19] || mapped.subCategory;
+    var mainCategory = v[18] || SUB_TO_MAIN[subCategory] || mapped.mainCategory;
+    var txType = v[30] || (kind === "refund" || subCategory === "退款/回饋" ? "refund" : mapped.type);
+    var amount = numCell_(v[2]);
     rows.push({
-      row: r + 1, id: v[0], occurredAt: v[1], amount: Number(v[2]) || null,
-      signedAmount: Number(v[3]) || null, merchant: v[4],
-      items: v[5] ? String(v[5]).split("、") : [], category: v[6],
-      paymentMethod: v[7], cardLast4: String(v[8] || ""), invoiceNo: v[9],
-      kind: v[10], countsAsExpense: v[11] === true || v[11] === "TRUE",
-      confidence: Number(v[12]) || 0, needsReview: v[13] === true || v[13] === "TRUE",
-      sources: v[14] ? String(v[14]).split(",") : [], fingerprint: v[15],
+      row: r + 1, id: String(v[0]), occurredAt: isoCell_(v[1]), amount: amount,
+      signedAmount: numCell_(v[3]), merchant: merchant, title: merchant,
+      items: items, category: subCategory,
+      mainCategory: mainCategory, subCategory: subCategory,
+      project: v[20] || "", note: v[21] || "",
+      currency: v[22] || "TWD",
+      originalAmount: numCell_(v[23]) != null ? numCell_(v[23]) : amount,
+      fxRate: numCell_(v[24]) != null ? numCell_(v[24]) : 1,
+      cardId: v[25] ? String(v[25]) : "", isFixed: boolCell_(v[26]),
+      installmentTotal: numCell_(v[27]), installmentPeriods: numCell_(v[28]),
+      installmentIndex: numCell_(v[29]), txType: txType, type: txType,
+      paymentMethod: v[7] || "unknown", cardLast4: String(v[8] || ""), invoiceNo: v[9] || "",
+      kind: kind,
+      countsAsExpense: v[11] === "" || v[11] == null
+        ? (txType === "expense" || txType === "refund") : boolCell_(v[11]),
+      confidence: Number(v[12]) || 0, needsReview: boolCell_(v[13]),
+      sources: v[14] ? String(v[14]).split(",") : [], fingerprint: v[15] || "",
       source: (String(v[14] || "").split(",")[0] || ""),
+      createdAt: isoCell_(v[16]), updatedAt: isoCell_(v[17]),
     });
   }
   return rows;
@@ -391,19 +908,144 @@ function safeCell_(value) {
   return /^[=+\-@]/.test(text) ? "'" + text : text;
 }
 
-function writeTransaction_(tx, existingRow) {
+// First defined value among alias keys on obj.
+function pick_(obj, keys) {
+  for (var i = 0; i < keys.length; i++) {
+    if (obj && obj[keys[i]] !== undefined && obj[keys[i]] !== null && obj[keys[i]] !== "") {
+      return obj[keys[i]];
+    }
+  }
+  return undefined;
+}
+
+// Merge a structured transaction (upsert/manual/confirm) or a parsed event
+// (ingest) over an existing row, deriving categories, type, sign and
+// countsAsExpense. Sign convention (legacy): expense/income/fund positive,
+// refund negative; countsAsExpense is true only for expense and refund.
+function normalizeTx_(input, existing) {
+  var tx = {};
+  var base = existing || {};
+  Object.keys(base).forEach(function (k) { tx[k] = base[k]; });
+  var src = input || {};
+  function take(field, keys) {
+    var value = pick_(src, keys);
+    if (value !== undefined) tx[field] = value;
+  }
+  take("id", ["id"]);
+  take("occurredAt", ["occurredAt", "occurred_at", "date"]);
+  // Text fields may be explicitly cleared with "" on update.
+  function takeText(field, keys) {
+    for (var i = 0; i < keys.length; i++) {
+      if (src[keys[i]] !== undefined && src[keys[i]] !== null) { tx[field] = src[keys[i]]; return; }
+    }
+  }
+  takeText("merchant", ["merchant", "title", "name"]);
+  take("items", ["items"]);
+  takeText("paymentMethod", ["paymentMethod", "payment_method"]);
+  takeText("cardLast4", ["cardLast4", "card_last4"]);
+  takeText("invoiceNo", ["invoiceNo", "invoice_no"]);
+  take("kind", ["kind"]);
+  takeText("project", ["project"]);
+  takeText("note", ["note"]);
+  take("currency", ["currency"]);
+  takeText("cardId", ["cardId", "card_id"]);
+  take("source", ["source"]);
+  take("sources", ["sources"]);
+  take("confidence", ["confidence"]);
+  take("createdAt", ["createdAt", "created_at"]);
+  if (src.needsReview !== undefined) tx.needsReview = !!src.needsReview;
+  if (src.isFixed !== undefined || src.is_fixed !== undefined) {
+    tx.isFixed = boolCell_(src.isFixed !== undefined ? src.isFixed : src.is_fixed);
+  }
+  ["installmentTotal", "installmentPeriods", "installmentIndex"].forEach(function (field) {
+    var snake = field.replace(/[A-Z]/g, function (c) { return "_" + c.toLowerCase(); });
+    var value = pick_(src, [field, snake]);
+    if (value !== undefined) tx[field] = numCell_(value);
+  });
+  if (typeof tx.items === "string") tx.items = tx.items ? tx.items.split(/[、,]/) : [];
+  tx.items = Array.isArray(tx.items) ? tx.items.filter(Boolean) : [];
+  tx.merchant = String(tx.merchant || "");
+  tx.title = tx.merchant;
+  tx.occurredAt = tx.occurredAt instanceof Date ? tx.occurredAt.toISOString()
+    : String(tx.occurredAt || new Date().toISOString());
+  tx.currency = String(tx.currency || "TWD").toUpperCase();
+  var fx = pick_(src, ["fxRate", "fx_rate"]);
+  if (fx !== undefined) tx.fxRate = numCell_(fx);
+  if (tx.fxRate == null) tx.fxRate = tx.currency === "TWD" ? 1 : null;
+  var original = pick_(src, ["originalAmount", "original_amount"]);
+  if (original !== undefined) tx.originalAmount = numCell_(original);
+
+  var amount = pick_(src, ["amount"]);
+  if (amount !== undefined) tx.amount = Math.abs(Math.round(Number(amount)) || 0) || null;
+  if (tx.amount == null && tx.originalAmount != null && tx.fxRate) {
+    tx.amount = convertCurrency(tx.originalAmount, tx.fxRate);
+  }
+  if (tx.amount == null && tx.installmentTotal && tx.installmentPeriods) {
+    tx.amount = installmentInfo(tx.installmentTotal, tx.installmentPeriods, tx.installmentIndex || 1).currentAmount;
+  }
+  if (tx.originalAmount == null) tx.originalAmount = tx.currency === "TWD" ? tx.amount : null;
+
+  // Categories: explicit subcategory wins, then explicit main, then mapping.
+  var explicitSub = pick_(src, ["subCategory", "subcategory", "sub_category"]);
+  var explicitMain = pick_(src, ["mainCategory", "main_category"]);
+  var rawCategory = pick_(src, ["category"]) || tx.subCategory || tx.category || "";
+  var mapped = mapLegacyCategory(explicitSub || rawCategory, tx.kind || "",
+    { merchant: tx.merchant, items: tx.items });
+  tx.subCategory = explicitSub && SUB_TO_MAIN[explicitSub] ? explicitSub : mapped.subCategory;
+  tx.mainCategory = SUB_TO_MAIN[tx.subCategory]
+    || (explicitMain && CATEGORY_GROUPS[explicitMain] ? explicitMain : mapped.mainCategory);
+  if (explicitMain && CATEGORY_GROUPS[explicitMain]
+      && CATEGORY_GROUPS[explicitMain].indexOf(tx.subCategory) !== -1) {
+    tx.mainCategory = explicitMain;
+  }
+  tx.category = tx.subCategory;
+
+  var explicitType = pick_(src, ["txType", "tx_type", "type"]);
+  var type = ["expense", "income", "fund", "refund"].indexOf(explicitType) !== -1
+    ? explicitType : mapped.type;
+  if (tx.kind === "refund" || tx.subCategory === "退款/回饋") type = "refund";
+  tx.txType = type;
+  tx.type = type;
+  // Keep kind in sync when the caller set type (or a refund subcategory)
+  // without explicitly sending a kind.
+  if (src.kind === undefined) tx.kind = type;
+  tx.countsAsExpense = type === "expense" || type === "refund";
+  tx.signedAmount = tx.amount == null ? null : (type === "refund" ? -tx.amount : tx.amount);
+  tx.paymentMethod = tx.paymentMethod || "unknown";
+  tx.cardLast4 = String(tx.cardLast4 || "");
+  tx.cardId = String(tx.cardId || "");
+  tx.project = String(tx.project || "");
+  tx.note = String(tx.note || "");
+  tx.isFixed = !!tx.isFixed;
+  if (tx.confidence == null) tx.confidence = 1;
+  if (tx.needsReview === undefined) tx.needsReview = tx.amount == null;
+  if (!tx.sources || !tx.sources.length) tx.sources = [tx.source || "manual"];
+  tx.fingerprint = fingerprint(tx);
+  return tx;
+}
+
+function writeTransaction_(input, existingRow) {
+  var tx = normalizeTx_(input, null);
   var now = new Date().toISOString();
+  var id = tx.id || Utilities.getUuid();
   var row = [
-    tx.id || Utilities.getUuid(), tx.occurredAt, tx.amount || "", tx.signedAmount == null ? "" : tx.signedAmount,
-    safeCell_(tx.merchant || ""), safeCell_((tx.items || []).join("、")), tx.category || "其他", tx.paymentMethod || "unknown",
-    tx.cardLast4 || "", tx.invoiceNo || "", tx.kind || "expense", tx.countsAsExpense ? "TRUE" : "FALSE",
-    tx.confidence || 0, tx.needsReview ? "TRUE" : "FALSE", (tx.sources || [tx.source]).join(","),
-    tx.fingerprint || fingerprint(tx), tx.createdAt || now, now,
+    id, tx.occurredAt, tx.amount == null ? "" : tx.amount,
+    tx.signedAmount == null ? "" : tx.signedAmount,
+    safeCell_(tx.merchant), safeCell_(tx.items.join("、")), tx.category, tx.paymentMethod,
+    tx.cardLast4, tx.invoiceNo || "", tx.kind, tx.countsAsExpense ? "TRUE" : "FALSE",
+    tx.confidence, tx.needsReview ? "TRUE" : "FALSE", tx.sources.join(","),
+    tx.fingerprint, tx.createdAt || now, now,
+    tx.mainCategory, tx.subCategory, safeCell_(tx.project), safeCell_(tx.note),
+    tx.currency, tx.originalAmount == null ? "" : tx.originalAmount,
+    tx.fxRate == null ? "" : tx.fxRate, tx.cardId, tx.isFixed ? "TRUE" : "FALSE",
+    tx.installmentTotal == null ? "" : tx.installmentTotal,
+    tx.installmentPeriods == null ? "" : tx.installmentPeriods,
+    tx.installmentIndex == null ? "" : tx.installmentIndex, tx.txType,
   ];
   var sheet = sheet_("transactions");
   if (existingRow) sheet.getRange(existingRow, 1, 1, row.length).setValues([row]);
   else sheet.appendRow(row);
-  return row[0];
+  return id;
 }
 
 function rawSeen_(externalId) {
@@ -439,7 +1081,15 @@ function ingest_(inputs) {
       }
     });
     return result.results.map(function (r) {
-      return { action: r.action, amount: r.transaction.amount, merchant: r.transaction.merchant, paymentMethod: r.transaction.paymentMethod, needsReview: r.transaction.needsReview };
+      var t = r.transaction;
+      var mapped = mapLegacyCategory(t.subCategory || t.category, t.kind, t);
+      return {
+        action: r.action, id: t.id, amount: t.amount, merchant: t.merchant,
+        paymentMethod: t.paymentMethod, needsReview: t.needsReview,
+        mainCategory: t.mainCategory || mapped.mainCategory,
+        subCategory: t.subCategory || mapped.subCategory,
+        type: t.txType || (t.kind === "refund" ? "refund" : mapped.type),
+      };
     });
   } finally {
     lock.releaseLock();
@@ -523,6 +1173,117 @@ function scheduledScan() {
   scanEinvoiceApi_();
 }
 
+
+// Structured insert-or-update by id. A client-supplied id that is not found
+// is inserted with that id; no id gets a fresh UUID. Caller holds no lock:
+// this takes the script lock itself.
+function upsertTransaction_(input) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var existing = null;
+    if (input && input.id) {
+      var all = readTransactions_();
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].id === String(input.id)) { existing = all[i]; break; }
+      }
+    }
+    var tx = normalizeTx_(input, existing);
+    if (tx.amount == null || tx.amount <= 0) return { ok: false, error: "amount required" };
+    if (!tx.merchant) tx.merchant = tx.subCategory;
+    tx.title = tx.merchant;
+    if (!existing && (input.confidence === undefined)) tx.confidence = 1;
+    if (input.needsReview === undefined) tx.needsReview = false;
+    var row = existing ? existing.row : null;
+    delete tx.row;
+    tx.id = writeTransaction_(tx, row);
+    return { ok: true, created: !existing, transaction: tx };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function deleteTransaction_(id) {
+  if (!id) return { ok: false, error: "id required" };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var all = readTransactions_();
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].id === String(id)) {
+        sheet_("transactions").deleteRow(all[i].row);
+        return { ok: true, deleted: String(id) };
+      }
+    }
+    return { ok: false, error: "not found" };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+var SETTINGS_KEY = "ledger_settings";
+var SETTINGS_CHUNK = 40000; // Sheets cells cap at 50000 chars.
+
+function readSettingsRows_() {
+  var values = sheet_("settings").getDataRange().getValues();
+  var rows = {}; // key -> {row, value}
+  for (var r = 1; r < values.length; r++) {
+    if (values[r][0]) rows[String(values[r][0])] = { row: r + 1, value: String(values[r][1] == null ? "" : values[r][1]) };
+  }
+  return rows;
+}
+
+function getSettings_() {
+  var rows = readSettingsRows_();
+  var text = "";
+  if (rows[SETTINGS_KEY]) {
+    text = rows[SETTINGS_KEY].value;
+  } else {
+    for (var i = 1; rows[SETTINGS_KEY + "_" + i]; i++) text += rows[SETTINGS_KEY + "_" + i].value;
+  }
+  if (!text) return { ok: true, settings: {} };
+  try {
+    return { ok: true, settings: JSON.parse(text) };
+  } catch (err) {
+    return { ok: false, error: "settings corrupt" };
+  }
+}
+
+function saveSettings_(settings) {
+  var text = JSON.stringify(settings == null ? {} : settings);
+  var chunks = [];
+  if (text.length <= SETTINGS_CHUNK) {
+    chunks.push([SETTINGS_KEY, text]);
+  } else {
+    for (var i = 0; i * SETTINGS_CHUNK < text.length; i++) {
+      chunks.push([SETTINGS_KEY + "_" + (i + 1), text.slice(i * SETTINGS_CHUNK, (i + 1) * SETTINGS_CHUNK)]);
+    }
+  }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var sheet = sheet_("settings");
+    var rows = readSettingsRows_();
+    var keep = {};
+    chunks.forEach(function (pair) {
+      keep[pair[0]] = true;
+      if (rows[pair[0]]) sheet.getRange(rows[pair[0]].row, 1, 1, 2).setValues([pair]);
+      else sheet.appendRow(pair);
+    });
+    // Remove the single-key form / stale chunks from a previous save.
+    var stale = Object.keys(rows)
+      .filter(function (key) {
+        return (key === SETTINGS_KEY || key.indexOf(SETTINGS_KEY + "_") === 0) && !keep[key];
+      })
+      .map(function (key) { return rows[key].row; })
+      .sort(function (a, b) { return b - a; });
+    stale.forEach(function (row) { sheet.deleteRow(row); });
+    return { ok: true, chars: text.length, chunks: chunks.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function doGet(e) {
   return json_({ ok: true, service: "expense-app", status: "up" });
 }
@@ -535,47 +1296,105 @@ function doPost(e) {
     return json_({ ok: false, error: "stale request" });
   }
   var action = body.action || "ingest";
-  if (action === "list") {
-    var all = readTransactions_();
-    var month = body.month || Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM");
-    return json_({ ok: true, summary: summarize(all, month), transactions: all.slice(-200).reverse(), review: all.filter(function (tx) { return tx.needsReview; }) });
-  }
-  if (action === "ingest") {
-    // iOS Shortcut / SMS automation / share sheet sends notification text here.
-    var input = {
-      source: body.source || "notification",
-      text: body.text || "", title: body.title || "",
-      receivedAt: new Date().toISOString(),
-      occurredAt: body.occurredAt || new Date().toISOString(),
-      externalId: body.externalId || body.idempotencyKey || body.nonce || "",
-    };
-    return json_({ ok: true, results: ingest_([input]) });
-  }
-  if (action === "manual") {
-    // Low-burden cash fallback: one spoken/typed sentence, e.g. "現金雞排85".
-    var manual = { source: "manual", text: body.text || "", receivedAt: new Date().toISOString(), occurredAt: new Date().toISOString() };
-    if (!detectPaymentMethod(manual.text) || detectPaymentMethod(manual.text) === "unknown") manual.paymentMethod = "cash";
-    return json_({ ok: true, results: ingest_([manual]) });
-  }
-  if (action === "sync") {
-    return json_({ ok: true, gmail: scanGmail_(body.days || 3), einvoice: scanEinvoiceApi_() });
-  }
-  if (action === "confirm") {
-    var txs = readTransactions_();
-    for (var i = 0; i < txs.length; i++) {
-      if (txs[i].id === body.id) {
-        var tx = txs[i];
-        if (body.amount) { tx.amount = Number(body.amount); tx.signedAmount = tx.kind === "refund" ? -tx.amount : tx.amount; }
-        if (body.merchant) tx.merchant = body.merchant;
-        if (body.paymentMethod) tx.paymentMethod = body.paymentMethod;
-        if (body.category) tx.category = body.category;
-        tx.needsReview = false;
-        tx.confidence = Math.max(tx.confidence, 0.95);
-        writeTransaction_(tx, tx.row);
-        return json_({ ok: true });
-      }
+  try {
+    if (action === "list") {
+      var all = readTransactions_();
+      var month = body.month || Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM");
+      var limit = Math.min(1000, Math.max(1, Number(body.limit) || 1000));
+      return json_({
+        ok: true, summary: summarize(all, month),
+        transactions: all.slice(-limit).reverse(),
+        review: all.filter(function (tx) { return tx.needsReview; }).slice(-1000),
+      });
     }
-    return json_({ ok: false, error: "not found" });
+    if (action === "upsert") {
+      // Structured transaction from the PWA form / quick entry.
+      var structured = body.transaction || body.tx || body;
+      var upserted = upsertTransaction_(structured);
+      upserted.action = "upsert";
+      return json_(upserted);
+    }
+    if (action === "delete") {
+      return json_(deleteTransaction_(body.id || (body.transaction && body.transaction.id)));
+    }
+    if (action === "getSettings") return json_(getSettings_());
+    if (action === "saveSettings") {
+      if (body.settings === undefined && body.value === undefined) {
+        return json_({ ok: false, error: "settings required" });
+      }
+      return json_(saveSettings_(body.settings !== undefined ? body.settings : body.value));
+    }
+    if (action === "ingest") {
+      // iOS Shortcut / SMS automation / share sheet sends notification text here.
+      var input = {
+        source: body.source || "notification",
+        text: body.text || "", title: body.title || "",
+        receivedAt: new Date().toISOString(),
+        occurredAt: body.occurredAt || new Date().toISOString(),
+        externalId: body.externalId || body.idempotencyKey || body.nonce || "",
+      };
+      return json_({ ok: true, results: ingest_([input]) });
+    }
+    if (action === "manual") {
+      // Structured form payload, same contract as upsert.
+      if (body.transaction || body.tx) {
+        var manualUpsert = upsertTransaction_(body.transaction || body.tx);
+        if (!manualUpsert.ok) return json_(manualUpsert);
+        return json_({
+          ok: true, transaction: manualUpsert.transaction, created: manualUpsert.created,
+          results: [{ action: manualUpsert.created ? "created" : "updated", transaction: manualUpsert.transaction }],
+        });
+      }
+      // One spoken/typed sentence, e.g. "現金雞排85" or "日幣拉麵 1200 JPY 0.21".
+      var quick = parseQuickEntry(body.text || "", {
+        usualPaymentMethod: body.usualPaymentMethod, cards: body.cards,
+      });
+      var manual = {
+        source: "manual", text: body.text || "",
+        receivedAt: new Date().toISOString(),
+        occurredAt: body.occurredAt || new Date().toISOString(),
+      };
+      if (quick.amount != null) {
+        manual.amount = quick.amount;
+        manual.merchant = quick.merchant;
+        manual.category = quick.subCategory;
+        manual.mainCategory = quick.mainCategory;
+        manual.subCategory = quick.subCategory;
+        manual.paymentMethod = quick.paymentMethod;
+        manual.currency = quick.currency;
+        manual.originalAmount = quick.originalAmount;
+        manual.fxRate = quick.fxRate;
+        manual.cardId = quick.cardId;
+        manual.cardLast4 = quick.cardLast4;
+        manual.note = quick.note;
+        manual.txType = quick.type;
+        manual.kind = quick.type === "fund" ? "transfer" : quick.type;
+      } else if (detectPaymentMethod(manual.text) === "unknown") {
+        manual.paymentMethod = body.usualPaymentMethod || "cash";
+      }
+      return json_({ ok: true, results: ingest_([manual]) });
+    }
+    if (action === "sync") {
+      return json_({ ok: true, gmail: scanGmail_(body.days || 3), einvoice: scanEinvoiceApi_() });
+    }
+    if (action === "confirm") {
+      var txs = readTransactions_();
+      for (var i = 0; i < txs.length; i++) {
+        if (txs[i].id === String(body.id || "")) {
+          var patch = body.transaction || body;
+          var confirmed = normalizeTx_(patch, txs[i]);
+          confirmed.needsReview = false;
+          confirmed.confidence = Math.max(confirmed.confidence || 0, 0.95);
+          var row = txs[i].row;
+          delete confirmed.row;
+          confirmed.id = writeTransaction_(confirmed, row);
+          return json_({ ok: true, transaction: confirmed });
+        }
+      }
+      return json_({ ok: false, error: "not found" });
+    }
+  } catch (err) {
+    return json_({ ok: false, error: String(err && err.message ? err.message : err) });
   }
   return json_({ ok: false, error: "unknown action" });
 }

@@ -6,64 +6,271 @@
 <meta name="theme-color" content="#0f766e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
-<meta name="apple-mobile-web-app-title" content="自動記帳">
-<title>自動記帳</title>
+<meta name="apple-mobile-web-app-title" content="記帳本">
+<title>記帳本</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon.svg">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <header>
-  <h1>自動記帳</h1>
-  <p id="modeLabel">示範模式（假資料）</p>
+  <div>
+    <h1>記帳本</h1>
+    <p id="modeLabel">示範模式（假資料）</p>
+  </div>
+  <button id="syncBtn" type="button" class="ghost light">立即同步</button>
 </header>
+<nav id="tabs" aria-label="主要功能">
+  <button data-tab="home" class="active" type="button">總覽</button>
+  <button data-tab="entry" type="button">記帳</button>
+  <button data-tab="list" type="button">明細</button>
+  <button data-tab="cards" type="button">卡片</button>
+  <button data-tab="budget" type="button">預算</button>
+  <button data-tab="travel" type="button">旅遊</button>
+  <button data-tab="annual" type="button">年度</button>
+  <button data-tab="settings" type="button">設定</button>
+</nav>
 <main>
-  <section class="card total">
-    <div class="label" id="monthLabel">本月支出</div>
-    <div class="amount" id="monthTotal">NT$0</div>
-    <div id="paymentBreakdown" class="muted"></div>
-    <div id="categoryBreakdown" class="muted"></div>
-  </section>
-
-  <section class="card">
-    <h2>現金快速補登</h2>
-    <p class="muted">沒有發票的現金消費，說一句或打一句就好，例如「現金雞排85」。拍收據會先進待確認，不會亂猜金額。</p>
-    <div class="row">
-      <input id="cashText" type="text" placeholder="現金雞排85" autocomplete="off">
-      <button id="voiceBtn" type="button">語音</button>
-      <button id="cashBtn" type="button">加入</button>
-    </div>
-    <div class="row">
-      <label class="fileLabel">拍收據<input id="receiptInput" type="file" accept="image/*" capture="environment" hidden></label>
-      <span id="receiptName" class="muted"></span>
-    </div>
-  </section>
-
-  <section class="card" id="reviewCard" hidden>
-    <h2>待確認</h2>
-    <ul id="reviewList"></ul>
-  </section>
-
-  <section class="card">
+  <section class="tab active" id="tab-home">
     <div class="row space">
-      <h2>最近紀錄</h2>
-      <button id="syncBtn" type="button">立即同步</button>
+      <label class="inline">月份 <input id="monthInput" type="month"></label>
+      <label class="inline"><input id="includeTravel" type="checkbox" checked> 含旅遊</label>
     </div>
-    <ul id="txList"></ul>
+    <div id="alerts"></div>
+    <div class="kpis" id="kpis"></div>
+    <section class="card">
+      <h2>近 6 個月趨勢</h2>
+      <div id="trendChart"></div>
+      <p class="muted" id="fixedVariable"></p>
+    </section>
+    <section class="card">
+      <h2>分類預算進度</h2>
+      <div id="budgetBars"></div>
+    </section>
+    <section class="card">
+      <h2>支出結構・卡片佔比</h2>
+      <div id="structure"></div>
+    </section>
+    <section class="card" id="reviewCard" hidden>
+      <h2>待確認</h2>
+      <p class="muted">自動抓到但信心較低的紀錄，先核對再確認，不會亂猜。</p>
+      <ul id="reviewList" class="plain"></ul>
+    </section>
   </section>
 
-  <section class="card">
-    <h2>設定</h2>
-    <p class="muted">貼上你的 Apps Script 網址與個人 token。只存在這台裝置的瀏覽器，不會上傳到 GitHub。請勿把 token 分享給任何人。</p>
-    <input id="endpointInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
-    <input id="tokenInput" type="password" placeholder="個人 token" autocomplete="off">
-    <div class="row">
-      <button id="saveSettingsBtn" type="button">儲存並載入</button>
-      <button id="clearSettingsBtn" type="button" class="ghost">清除</button>
+  <section class="tab" id="tab-entry">
+    <section class="card">
+      <h2>快速記帳</h2>
+      <p class="muted">輸入「午餐 150」自動推斷分類與常用支付方式；外幣可寫「拉麵 1200 JPY 0.21」。現金沒發票也能這樣補登。</p>
+      <div class="row">
+        <input id="quickText" type="text" placeholder="午餐 150" autocomplete="off">
+        <button id="voiceBtn" type="button">語音</button>
+        <button id="quickBtn" type="button">加入</button>
+      </div>
+      <div class="row">
+        <label class="fileLabel">拍收據<input id="receiptInput" type="file" accept="image/*" capture="environment" hidden></label>
+        <span id="receiptName" class="muted"></span>
+        <button id="copyLastBtn" type="button" class="ghost">複製上筆</button>
+        <button id="saveTemplateBtn" type="button" class="ghost">存為範本</button>
+      </div>
+      <div id="templates" class="chips"></div>
+    </section>
+
+    <section class="card">
+      <h2 id="formTitle">完整記一筆</h2>
+      <form id="txForm">
+        <input type="hidden" id="fId">
+        <div class="grid2">
+          <label>日期<input id="fDate" type="date" required></label>
+          <label>類型
+            <select id="fType">
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="fund">資金流動（不計消費）</option>
+            </select>
+          </label>
+          <label>名稱／商家<input id="fMerchant" type="text" placeholder="午餐" required></label>
+          <label>金額（台幣）<input id="fAmount" type="number" min="0" step="1" required></label>
+          <label>主分類<select id="fMain"></select></label>
+          <label>子分類<select id="fSub"></select></label>
+          <label>支付方式<select id="fPayment"></select></label>
+          <label>卡片<select id="fCard"><option value="">不指定</option></select></label>
+          <label>專案標籤<input id="fProject" type="text" placeholder="例如：東京旅遊" list="projectNames"></label>
+          <label>備註<input id="fNote" type="text"></label>
+          <label>幣別
+            <select id="fCurrency">
+              <option>TWD</option><option>JPY</option><option>THB</option><option>VND</option><option>USD</option><option>KRW</option><option>EUR</option>
+            </select>
+          </label>
+          <label>原幣金額<input id="fOriginal" type="number" min="0" step="any"></label>
+          <label>匯率（1 外幣 = ? 台幣）<input id="fFx" type="number" min="0" step="any"></label>
+          <label class="check"><input id="fFixed" type="checkbox"> 固定支出</label>
+          <label>分期總額<input id="fInstTotal" type="number" min="0" step="1"></label>
+          <label>分期期數<input id="fInstPeriods" type="number" min="0" step="1"></label>
+          <label>目前第幾期<input id="fInstIndex" type="number" min="0" step="1"></label>
+        </div>
+        <p class="muted" id="instHint"></p>
+        <div class="row">
+          <button type="submit">儲存</button>
+          <button type="button" id="resetFormBtn" class="ghost">清空</button>
+        </div>
+      </form>
+      <datalist id="projectNames"></datalist>
+    </section>
+  </section>
+
+  <section class="tab" id="tab-list">
+    <section class="card">
+      <h2>明細搜尋</h2>
+      <div class="grid2">
+        <label>關鍵字<input id="qKeyword" type="search" placeholder="商家、備註、品名"></label>
+        <label>月份<input id="qMonth" type="month"></label>
+        <label>分類<select id="qCategory"><option value="">全部分類</option></select></label>
+        <label>卡片／支付<select id="qCard"><option value="">全部</option></select></label>
+        <label>幣別<select id="qCurrency"><option value="">全部幣別</option><option>TWD</option><option>JPY</option><option>THB</option><option>VND</option><option>USD</option></select></label>
+        <label>專案<input id="qProject" type="text" placeholder="專案標籤"></label>
+      </div>
+      <div class="row">
+        <button id="exportCsvBtn" type="button">匯出 CSV</button>
+        <span class="muted" id="listSummary"></span>
+      </div>
+      <div class="row batch">
+        <select id="batchCategory"><option value="">批次改分類…</option></select>
+        <select id="batchPayment"><option value="">批次改支付…</option></select>
+        <button id="batchApplyBtn" type="button" class="ghost">套用到勾選</button>
+      </div>
+    </section>
+    <div id="dailyList"></div>
+  </section>
+
+  <section class="tab" id="tab-cards">
+    <section class="card">
+      <h2>刷卡推薦</h2>
+      <div class="grid2">
+        <label>金額<input id="recAmount" type="number" min="0" step="1" value="1000"></label>
+        <label>通路<input id="recChannel" type="text" placeholder="例如：超商、網購、餐廳"></label>
+        <label class="check"><input id="recOverseas" type="checkbox"> 海外消費</label>
+      </div>
+      <button id="recBtn" type="button">這筆刷哪張卡？</button>
+      <div id="recResult"></div>
+    </section>
+    <section class="card">
+      <h2 id="cardFormTitle">新增信用卡</h2>
+      <form id="cardForm">
+        <input type="hidden" id="cId">
+        <div class="grid2">
+          <label>卡片名稱<input id="cName" type="text" placeholder="A 銀行 X 卡" required></label>
+          <label>狀態
+            <select id="cStatus"><option value="active">使用中</option><option value="disabled">停用</option></select>
+          </label>
+          <label>結帳日（每月幾號）<input id="cStatementDay" type="number" min="1" max="31"></label>
+          <label>繳款日（每月幾號）<input id="cDueDay" type="number" min="1" max="31"></label>
+          <label>有效期限<input id="cExpiry" type="month"></label>
+          <label>一般回饋率 %<input id="cRateGeneral" type="number" min="0" step="any"></label>
+          <label>通路回饋率 %<input id="cRateChannel" type="number" min="0" step="any"></label>
+          <label>通路關鍵字<input id="cChannelKeys" type="text" placeholder="超商,網購"></label>
+          <label>海外回饋率 %<input id="cRateOverseas" type="number" min="0" step="any"></label>
+          <label>回饋上限（每月，元）<input id="cCap" type="number" min="0" step="1"></label>
+          <label>海外手續費 %<input id="cOverseasFee" type="number" min="0" step="any" value="1.5"></label>
+          <label>卡號末四碼<input id="cLast4" type="text" maxlength="4" inputmode="numeric"></label>
+        </div>
+        <div class="row"><button type="submit">儲存卡片</button><button type="button" id="resetCardBtn" class="ghost">清空</button></div>
+      </form>
+    </section>
+    <div id="cardList"></div>
+  </section>
+
+  <section class="tab" id="tab-budget">
+    <section class="card">
+      <h2>月度分類預算</h2>
+      <p class="muted">80% 提醒、100% 警示。留空表示不設預算。</p>
+      <div id="budgetForm"></div>
+      <button id="saveBudgetsBtn" type="button">儲存預算</button>
+    </section>
+    <section class="card">
+      <h2>固定支出追蹤</h2>
+      <form id="fixedForm">
+        <input type="hidden" id="fxId">
+        <div class="grid2">
+          <label>名稱<input id="fxName" type="text" placeholder="Netflix／電費／管理費" required></label>
+          <label>金額<input id="fxAmount" type="number" min="0" step="1" required></label>
+          <label>週期
+            <select id="fxCycle">
+              <option value="monthly">每月</option>
+              <option value="bimonthly">雙月（換算月均）</option>
+              <option value="yearly">每年</option>
+            </select>
+          </label>
+          <label>下次扣款日<input id="fxNextDue" type="date"></label>
+          <label>分類<select id="fxCategory"></select></label>
+          <label>綁定卡片<select id="fxCard"><option value="">不指定</option></select></label>
+        </div>
+        <div class="row"><button type="submit">儲存固定支出</button><button type="button" id="resetFixedBtn" class="ghost">清空</button></div>
+      </form>
+      <div id="fixedList"></div>
+    </section>
+  </section>
+
+  <section class="tab" id="tab-travel">
+    <section class="card">
+      <h2 id="projectFormTitle">新增旅遊專案</h2>
+      <form id="projectForm">
+        <input type="hidden" id="pId">
+        <div class="grid2">
+          <label>專案名稱<input id="pName" type="text" placeholder="東京旅遊" required></label>
+          <label>預估總額（台幣）<input id="pEstimate" type="number" min="0" step="1"></label>
+          <label>開始日期<input id="pStart" type="date"></label>
+          <label>結束日期<input id="pEnd" type="date"></label>
+          <label>訂位代號<input id="pBooking" type="text"></label>
+          <label>地址<input id="pAddress" type="text"></label>
+          <label>必吃<input id="pMustEat" type="text"></label>
+          <label>必買<input id="pMustBuy" type="text"></label>
+        </div>
+        <div class="row"><button type="submit">儲存專案</button><button type="button" id="resetProjectBtn" class="ghost">清空</button></div>
+      </form>
+      <p class="muted">記帳時專案標籤填專案名稱，花費就會自動歸到這趟旅遊。</p>
+    </section>
+    <div id="projectList"></div>
+  </section>
+
+  <section class="tab" id="tab-annual">
+    <div class="row space">
+      <label class="inline">年度 <input id="yearInput" type="number" min="2020" max="2100" step="1"></label>
     </div>
-    <p id="status" class="muted" role="status"></p>
+    <div class="kpis" id="annualKpis"></div>
+    <section class="card">
+      <h2>分類 × 月份</h2>
+      <p class="muted">🔺 表示超過該分類月均 1.3 倍。</p>
+      <div class="tableWrap"><table id="annualMatrix"></table></div>
+    </section>
+    <section class="card">
+      <h2>Top 5 分類</h2>
+      <div id="annualTop"></div>
+    </section>
+    <section class="card">
+      <h2>信用卡年度刷卡與回饋</h2>
+      <div class="tableWrap"><table id="annualCards"></table></div>
+    </section>
+  </section>
+
+  <section class="tab" id="tab-settings">
+    <section class="card">
+      <h2>連接自動記帳後端</h2>
+      <p class="muted">貼上你的 Apps Script 網址與個人 token。只存在這台裝置的瀏覽器，不會上傳到 GitHub。請勿把 token 分享給任何人。未設定時為示範模式；卡片、預算、專案會先存在這台裝置，後端更新後也會同步到你的 Google 表格。</p>
+      <input id="endpointInput" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off">
+      <input id="tokenInput" type="password" placeholder="個人 token" autocomplete="off">
+      <div class="row">
+        <button id="saveSettingsBtn" type="button">儲存並載入</button>
+        <button id="clearSettingsBtn" type="button" class="ghost">清除</button>
+      </div>
+      <p id="status" class="muted" role="status"></p>
+    </section>
+    <section class="card">
+      <h2>自動來源</h2>
+      <p class="muted">手機簡訊捷徑、Gmail 銀行通知、電子發票寄送消費資訊會在後端交叉核對合併，同一筆只記一次；打開本頁會自動同步最近 3 天。資金流動（投資、信用卡繳款）不計入消費，避免重複計算。</p>
+    </section>
   </section>
 </main>
-<script src="app.js"></script>
+<script type="module" src="app.js"></script>
 </body>
 </html>

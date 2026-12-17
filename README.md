@@ -1,6 +1,6 @@
-# 自動記帳（台灣個人版 MVP）
+# 記帳本（自動記帳 + 預算/卡片/旅遊）
 
-結論：這是一個不用手動記帳的個人記帳系統。信用卡／銀行卡、LINE Pay／街口／全支付等行動支付、現金三類都支援；紀錄存在你自己的 Google 表格，網頁可加到 iPhone 主畫面，程式碼用 GitHub 管理且不含任何秘密。
+結論：這是自動記帳加上完整記帳本功能的個人系統：快速記帳、儀表板 KPI 與 6 個月趨勢、分類預算 80%/100% 警示、信用卡庫/綁定/刷卡推薦、固定支出追蹤、旅遊專案、年度總表、多幣別與分期、明細搜尋/批次修改/CSV 匯出。信用卡／銀行卡、LINE Pay／街口／全支付等行動支付、現金三類都支援；紀錄存在你自己的 Google 表格，網頁可加到 iPhone 主畫面，程式碼用 GitHub 管理且不含任何秘密。
 
 ## 它怎麼自動記帳
 
@@ -30,7 +30,7 @@ Gmail ───────┼─> Google Apps Script（你的帳號）─> Goog
 ```
 
 - 前端：靜態 PWA（`index.html`、`app.js`），部署 GitHub Pages，公開也無妨，因為不含秘密；token 只存在你手機瀏覽器。
-- 後端：`apps-script/Code.gs`（由 `src/core.mjs` + `src/server.gs.js` 產生），綁你的 Google Sheet，定時掃 Gmail、接收 webhook、寫入 Sheet。
+- 後端：`apps-script/Code.gs`（由 `src/core.mjs` + `src/ledger.mjs` + `src/server.gs.js` 產生）；新版後端支援 upsert/delete/getSettings/saveSettings 與擴充欄位，舊後端未更新時前端會先把手動紀錄與卡片/預算/專案存在裝置本機，綁你的 Google Sheet，定時掃 Gmail、接收 webhook、寫入 Sheet。
 - 資料分頁：`transactions`、`raw_events`、`review_queue`、`rules`、`settings`。
 - 去重：發票號碼優先；其次金額＋商家正規化＋2 天內＋付款方式相容才合併；同額不同商家不合併。
 

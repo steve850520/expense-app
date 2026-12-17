@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/core.test.mjs tests/flow.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/flow.test.mjs tests/ledger.test.mjs tests/server.test.mjs",
     "build": "node scripts/build-apps-script.mjs",
     "check": "node --check app.js && node --check service-worker.js && node scripts/build-apps-script.mjs && node -e \"new (require('vm').Script)(require('fs').readFileSync('apps-script/Code.gs','utf8'));console.log('Code.gs syntax ok')\""
   }
