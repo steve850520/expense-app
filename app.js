@@ -333,27 +333,29 @@ async function saveTx(tx, render = true) {
   if (tx.paymentMethod && tx.paymentMethod !== "unknown") store.usualPayment = tx.paymentMethod;
   saveStore();
   if (render) renderAll();
+  tx.backendOk = demoMode || !!res;
   return tx;
 }
-async function deleteTx(id) {
+async function deleteTx(id, render = true) {
   const res = await tryApi("delete", { id });
   if (res) serverTx = serverTx.filter((t) => t.id !== id);
   else if (!store.deleted.includes(id)) store.deleted.push(id);
   store.localTx = store.localTx.filter((t) => t.id !== id);
   delete store.edits[id];
   saveStore();
-  renderAll();
+  if (render) renderAll();
+  return demoMode || !!res;
 }
 function fillCategorySelects() {
   const mains = Object.keys(CATEGORY_GROUPS);
   $("fMain").innerHTML = mains.map((m) => `<option>${escapeHtml(m)}</option>`).join("");
   const subs = mains.flatMap((m) => CATEGORY_GROUPS[m]);
   $("qCategory").innerHTML = `<option value="">全部分類</option>` + subs.map((s) => `<option>${escapeHtml(s)}</option>`).join("");
-  $("batchCategory").innerHTML = `<option value="">批次改分類…</option>` + subs.map((s) => `<option>${escapeHtml(s)}</option>`).join("");
+  $("batchCategory").innerHTML = `<option value="">不更改分類</option>` + subs.map((s) => `<option>${escapeHtml(s)}</option>`).join("");
   $("fxCategory").innerHTML = (CATEGORY_GROUPS["固定支出"] || []).map((s) => `<option>${escapeHtml(s)}</option>`).join("");
   const pays = Object.entries(PAYMENT_LABELS);
   $("fPayment").innerHTML = options(pays);
-  $("batchPayment").innerHTML = `<option value="">批次改支付…</option>` + options(pays);
+  $("batchPayment").innerHTML = `<option value="">不更改支付方式</option>` + options(pays);
   updateSubSelect();
 }
 function updateSubSelect(selected) {
@@ -440,15 +442,23 @@ function formTx() {
 }
 
 // ---------- list ----------
-function filteredTx() {
+function listYear() { return $("qYear").value || todayStr().slice(0, 4); }
+function fillYearSelect() {
+  const years = [...new Set([todayStr().slice(0, 4), ...allTx().map((t) => t.date.slice(0, 4))])]
+    .filter((y) => /^\d{4}$/.test(y)).sort().reverse();
+  const keep = $("qYear").value;
+  $("qYear").innerHTML = years.map((y) => `<option value="${y}">${y} 年</option>`).join("");
+  $("qYear").value = years.includes(keep) ? keep : years[0];
+}
+function filteredTx(ignorePeriod = false) {
   const kw = $("qKeyword").value.trim().toLowerCase();
-  const month = $("qMonth").value;
+  const period = listYear() + ($("qMonthSelect").value ? "-" + $("qMonthSelect").value : "");
   const cat = $("qCategory").value;
   const cardSel = $("qCard").value;
   const currency = $("qCurrency").value;
   const project = $("qProject").value.trim();
   return allTx().filter((tx) => {
-    if (month && !tx.date.startsWith(month)) return false;
+    if (!ignorePeriod && !tx.date.startsWith(period)) return false;
     if (cat && tx.subCategory !== cat) return false;
     if (currency && tx.currency !== currency) return false;
     if (project && !(tx.project || "").includes(project)) return false;
@@ -458,12 +468,48 @@ function filteredTx() {
     return true;
   });
 }
+const selectedTxIds = new Set();
+function updateBatchBar() {
+  const visible = filteredTx();
+  const visibleIds = new Set(visible.map((t) => t.id));
+  const checkedVisible = visible.filter((t) => selectedTxIds.has(t.id)).length;
+  const all = $("selectAllTx");
+  all.checked = visible.length > 0 && checkedVisible === visible.length;
+  all.indeterminate = checkedVisible > 0 && checkedVisible < visible.length;
+  $("batchBar").hidden = selectedTxIds.size === 0;
+  $("batchCount").textContent = `已勾選 ${selectedTxIds.size} 筆`;
+  return visibleIds;
+}
+function renderMonthChart() {
+  const year = listYear();
+  const selectedMonth = $("qMonthSelect").value;
+  const rows = filteredTx(true).filter((t) => t.type === "expense" && t.date.startsWith(year));
+  const totals = Array(12).fill(0);
+  rows.forEach((t) => { totals[Number(t.date.slice(5, 7)) - 1] += t.signedAmount || 0; });
+  const max = Math.max(1, ...totals);
+  $("monthChart").innerHTML = totals.map((total, i) => {
+    const mm = String(i + 1).padStart(2, "0");
+    const pct = Math.max(total ? 4 : 0, Math.round(total / max * 100));
+    return `<button type="button" class="monthBar${mm === selectedMonth ? " active" : ""}" data-month="${mm}" aria-label="${year} 年 ${i + 1} 月支出 ${money(total)}，點選篩選該月明細">
+      <span class="monthAmount">${total ? money(total).replace("NT$", "") : "0"}</span>
+      <span class="monthTrack"><i style="height:${pct}%"></i></span>
+      <span class="monthLabel">${i + 1}月</span>
+    </button>`;
+  }).join("");
+  const yearTotal = totals.reduce((a, v) => a + v, 0);
+  $("monthChartSummary").textContent = selectedMonth
+    ? `${year} 年 ${Number(selectedMonth)} 月支出 ${money(totals[Number(selectedMonth) - 1])}・全年支出 ${money(yearTotal)}。再點一次該月可看全部月份。`
+    : `${year} 年全年支出 ${money(yearTotal)}，目前顯示全部月份明細。點圖表月份可只看該月。`;
+}
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
 function renderList() {
+  fillYearSelect();
+  renderMonthChart();
   const rows = filteredTx();
   const exp = sum(rows.filter((t) => t.type === "expense"));
   const inc = sum(rows.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
-  $("listSummary").textContent = `${rows.length} 筆・支出 ${money(exp)}・收入 ${money(inc)}`;
+  const periodLabel = `${listYear()} 年${$("qMonthSelect").value ? " " + Number($("qMonthSelect").value) + " 月" : "全部月份"}`;
+  $("listSummary").textContent = `${periodLabel}・${rows.length} 筆・支出 ${money(exp)}・收入 ${money(inc)}`;
   const byDay = {};
   rows.forEach((tx) => { (byDay[tx.date] = byDay[tx.date] || []).push(tx); });
   $("dailyList").innerHTML = Object.keys(byDay).sort().reverse().map((day) => {
@@ -477,7 +523,7 @@ function renderList() {
       const fx = tx.currency !== "TWD" && tx.originalAmount ? `・${tx.currency} ${tx.originalAmount} @ ${tx.fxRate}` : "";
       const sign = tx.type === "income" ? "+" : tx.type === "fund" ? "" : "";
       return `<div class="txRow">
-        <input type="checkbox" class="txCheck" value="${escapeHtml(tx.id)}" aria-label="勾選">
+        <input type="checkbox" class="txCheck" value="${escapeHtml(tx.id)}" aria-label="勾選 ${escapeHtml(tx.merchant || "這一筆")}"${selectedTxIds.has(tx.id) ? " checked" : ""}>
         <div class="txMain">
           <div class="txTop"><span>${escapeHtml(tx.merchant || "待確認商家")}</span><span>${sign}${money(Math.abs(tx.signedAmount || 0))}${tx.type === "fund" ? "（資金流動）" : ""}</span></div>
           <div class="txMeta"><span class="badge">${escapeHtml(cardName(tx))}</span>${escapeHtml(tx.mainCategory)}／${escapeHtml(tx.subCategory)}${tx.project ? "・專案：" + escapeHtml(tx.project) : ""}${tx.isFixed ? "・固定" : ""}${inst ? `・分期當期 ${money(inst.currentAmount)}，剩 ${inst.remainingPeriods} 期` : ""}${fx}${tx.note ? "・" + escapeHtml(tx.note) : ""}${(tx.items || []).length ? "・" + escapeHtml(tx.items.join("、")) : ""}</div>
@@ -489,6 +535,7 @@ function renderList() {
       </div>`;
     }).join("") + `</div>`;
   }).join("") || `<section class="card"><p class="muted">沒有符合的紀錄。</p></section>`;
+  updateBatchBar();
 }
 function exportCsv() {
   const rows = filteredTx();
@@ -733,28 +780,87 @@ $("receiptInput").addEventListener("change", (event) => {
   $("quickText").focus();
 });
 let searchTimer;
-["qKeyword", "qMonth", "qCategory", "qCard", "qCurrency", "qProject"].forEach((id) =>
+["qKeyword", "qYear", "qMonthSelect", "qCategory", "qCard", "qCurrency", "qProject"].forEach((id) =>
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderList, 120); }));
 $("exportCsvBtn").addEventListener("click", exportCsv);
+$("dailyList").addEventListener("change", (e) => {
+  const check = e.target.closest(".txCheck");
+  if (!check) return;
+  if (check.checked) selectedTxIds.add(check.value); else selectedTxIds.delete(check.value);
+  updateBatchBar();
+});
+$("selectAllTx").addEventListener("change", (e) => {
+  const visible = filteredTx();
+  if (e.target.checked) visible.forEach((t) => selectedTxIds.add(t.id));
+  else visible.forEach((t) => selectedTxIds.delete(t.id));
+  renderList();
+});
+$("batchClearBtn").addEventListener("click", () => { selectedTxIds.clear(); renderList(); });
+$("monthChart").addEventListener("click", (e) => {
+  const bar = e.target.closest("[data-month]");
+  if (!bar) return;
+  $("qMonthSelect").value = $("qMonthSelect").value === bar.dataset.month ? "" : bar.dataset.month;
+  renderList();
+  $("dailyList").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+function setBatchBusy(busy) {
+  ["batchApplyBtn", "batchDeleteBtn", "batchClearBtn"].forEach((id) => { $(id).disabled = busy; });
+}
 $("batchApplyBtn").addEventListener("click", async () => {
-  const ids = [...document.querySelectorAll(".txCheck:checked")].map((c) => c.value);
+  const ids = [...selectedTxIds];
   const cat = $("batchCategory").value;
   const pay = $("batchPayment").value;
-  if (!ids.length || (!cat && !pay)) return;
-  for (const id of ids) {
-    const tx = allTx().find((t) => t.id === id);
-    if (!tx) continue;
-    const patch = Object.assign({}, tx);
-    if (cat) {
-      patch.subCategory = cat;
-      patch.category = cat;
-      const main = Object.keys(CATEGORY_GROUPS).find((m) => CATEGORY_GROUPS[m].includes(cat));
-      if (main) patch.mainCategory = main;
-    }
-    if (pay) patch.paymentMethod = pay;
-    await saveTx(patch, false);
+  const project = $("batchProject").value.trim();
+  const clearProject = $("batchClearProject").checked;
+  if (!ids.length) return;
+  if (!cat && !pay && !project && !clearProject) {
+    $("batchStatus").textContent = "請先選要更改的分類、支付方式或專案標籤。";
+    return;
   }
+  setBatchBusy(true);
+  $("batchStatus").textContent = `正在更新 ${ids.length} 筆…`;
+  let failed = 0;
+  try {
+    for (const id of ids) {
+      const tx = allTx().find((t) => t.id === id);
+      if (!tx) continue;
+      const patch = Object.assign({}, tx);
+      if (cat) {
+        patch.subCategory = cat;
+        patch.category = cat;
+        const main = Object.keys(CATEGORY_GROUPS).find((m) => CATEGORY_GROUPS[m].includes(cat));
+        if (main) patch.mainCategory = main;
+      }
+      if (pay) patch.paymentMethod = pay;
+      if (clearProject) patch.project = "";
+      else if (project) patch.project = project;
+      const saved = await saveTx(patch, false);
+      if (!saved.backendOk) failed++;
+    }
+  } finally { setBatchBusy(false); }
+  $("batchCategory").value = ""; $("batchPayment").value = "";
+  $("batchProject").value = ""; $("batchClearProject").checked = false;
   renderAll();
+  $("batchStatus").textContent = failed
+    ? `已更新 ${ids.length} 筆，但其中 ${failed} 筆同步後端失敗，已先存在這台裝置，請確認網路與後端設定後再同步。`
+    : `已更新 ${ids.length} 筆並同步完成。`;
+});
+$("batchDeleteBtn").addEventListener("click", async () => {
+  const ids = [...selectedTxIds];
+  if (!ids.length || !confirm(`確定刪除勾選的 ${ids.length} 筆明細？刪除後無法復原。`)) return;
+  setBatchBusy(true);
+  $("batchStatus").textContent = `正在刪除 ${ids.length} 筆…`;
+  let failed = 0;
+  try {
+    for (const id of ids) if (!(await deleteTx(id, false))) failed++;
+  } finally { setBatchBusy(false); }
+  selectedTxIds.clear();
+  renderAll();
+  $("batchStatus").textContent = failed
+    ? `已刪除 ${ids.length} 筆，但其中 ${failed} 筆同步後端失敗，已先在這台裝置隱藏，請確認網路與後端設定後再同步。`
+    : `已刪除 ${ids.length} 筆並同步完成。`;
+  if (failed) $("batchBar").hidden = false;
+  else $("batchBar").hidden = true;
 });
 document.body.addEventListener("click", async (e) => {
   const edit = e.target.closest("[data-edit]");

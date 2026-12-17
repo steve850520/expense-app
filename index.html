@@ -126,10 +126,24 @@
 
   <section class="tab" id="tab-list">
     <section class="card">
+      <h2>每年每月支出</h2>
+      <div class="grid2">
+        <label>年份<select id="qYear"></select></label>
+        <label>月份<select id="qMonthSelect">
+          <option value="">全部月份</option>
+          <option value="01">1 月</option><option value="02">2 月</option><option value="03">3 月</option>
+          <option value="04">4 月</option><option value="05">5 月</option><option value="06">6 月</option>
+          <option value="07">7 月</option><option value="08">8 月</option><option value="09">9 月</option>
+          <option value="10">10 月</option><option value="11">11 月</option><option value="12">12 月</option>
+        </select></label>
+      </div>
+      <div id="monthChart" class="monthChart" role="group" aria-label="每月支出圖表，點月份可篩選明細"></div>
+      <p class="muted" id="monthChartSummary"></p>
+    </section>
+    <section class="card">
       <h2>明細搜尋</h2>
       <div class="grid2">
         <label>關鍵字<input id="qKeyword" type="search" placeholder="商家、備註、品名"></label>
-        <label>月份<input id="qMonth" type="month"></label>
         <label>分類<select id="qCategory"><option value="">全部分類</option></select></label>
         <label>卡片／支付<select id="qCard"><option value="">全部</option></select></label>
         <label>幣別<select id="qCurrency"><option value="">全部幣別</option><option>TWD</option><option>JPY</option><option>THB</option><option>VND</option><option>USD</option></select></label>
@@ -139,13 +153,27 @@
         <button id="exportCsvBtn" type="button">匯出 CSV</button>
         <span class="muted" id="listSummary"></span>
       </div>
-      <div class="row batch">
-        <select id="batchCategory"><option value="">批次改分類…</option></select>
-        <select id="batchPayment"><option value="">批次改支付…</option></select>
-        <button id="batchApplyBtn" type="button" class="ghost">套用到勾選</button>
-      </div>
+      <label class="inline selectAll"><input id="selectAllTx" type="checkbox"> 全選目前顯示的明細</label>
+      <p class="muted">勾選多筆後，下方會出現批次操作列，可一次改分類、支付方式、專案標籤，或一次刪除。</p>
     </section>
     <div id="dailyList"></div>
+    <div id="batchBar" class="batchBar" hidden>
+      <div class="batchHead">
+        <strong id="batchCount">已勾選 0 筆</strong>
+        <button id="batchClearBtn" type="button" class="small ghost">取消勾選</button>
+      </div>
+      <div class="grid2">
+        <label>改分類<select id="batchCategory"><option value="">不更改分類</option></select></label>
+        <label>改支付方式<select id="batchPayment"><option value="">不更改支付方式</option></select></label>
+        <label>改專案標籤<input id="batchProject" type="text" placeholder="留空＝不更改" list="projectNames"></label>
+        <label class="check"><input id="batchClearProject" type="checkbox"> 清除專案標籤</label>
+      </div>
+      <div class="row">
+        <button id="batchApplyBtn" type="button">套用到勾選項目</button>
+        <button id="batchDeleteBtn" type="button" class="danger">刪除勾選項目</button>
+      </div>
+      <p class="muted" id="batchStatus" role="status"></p>
+    </div>
   </section>
 
   <section class="tab" id="tab-cards">
