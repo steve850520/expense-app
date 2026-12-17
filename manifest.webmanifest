@@ -4,8 +4,8 @@
   "lang": "zh-Hant",
   "start_url": ".",
   "display": "standalone",
-  "background_color": "#f6f7f7",
-  "theme_color": "#0f766e",
+  "background_color": "#eef3f2",
+  "theme_color": "#123a5c",
   "icons": [
     {
       "src": "icons/icon.svg",

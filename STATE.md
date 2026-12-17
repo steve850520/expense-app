@@ -54,3 +54,7 @@
 - 新增 src/ledger.mjs 純邏輯（分類對應、快速解析、匯率、分期、刷卡推薦、預算警示），前端與 Apps Script 共用；測試 28/28。
 - 後端新版：transactions 擴充至 31 欄（setup 自動補表頭）、upsert/delete/getSettings/saveSettings（settings 分塊）、list 上限 1000。**使用者需把新版 apps-script/Code.gs 貼回 Apps Script 部署新版本（URL/token 不變）並執行 setup()**；未更新前前端手動紀錄/卡片/預算/專案先存裝置本機，自動記帳照常。
 - Service worker 快取 v3。推送排除 .github/workflows/* 與 icons/*.png。
+- 2026-12-17 14:44 使用者同意測試並推送後：28/28 測試通過並已推上 GitHub，Pages 同網址更新；已通知使用者需更新 Apps Script 後端（貼新版 Code.gs、部署新版本、執行 setup()），並詢問是否需要帶著操作，尚未回覆，不要催促。
+- iOS 捷徑已修正並由使用者回報完成；使用者截圖曾露出 token，已建議三處一起換新（Apps Script 屬性、網頁設定、捷徑），是否已換未確認。
+- 開啟/切回記帳網頁時自動掃描最近 3 天 Gmail 與發票再載入（使用者要求，已上線）。
+- Gmail 掃描實測：2 筆發票成功入帳，部分銀行通知進待確認需微調解析；轉帳/繳卡費正確不計支出、無重複。
