@@ -1,5 +1,6 @@
 // Google Apps Script backend. This file is concatenated after src/core.mjs
-// (exports stripped) by scripts/build-apps-script.mjs into apps-script/Code.gs.
+// and src/ledger.mjs (exports stripped) by scripts/build-apps-script.mjs into
+// apps-script/Code.gs.
 // Secrets live ONLY in Script Properties, never in this repo:
 //   API_TOKEN            personal token the PWA / iOS Shortcut must send
 //   EINVOICE_APP_ID      optional, only if the user obtained one officially
@@ -52,22 +53,34 @@ function ensureHeaders_(sheet, name) {
   }
 }
 
+var ssCache_ = null;
 var sheetCache_ = {};
 function sheet_(name) {
   if (sheetCache_[name]) return sheetCache_[name];
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var sheet = ss.getSheetByName(name);
+  if (!ssCache_) ssCache_ = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ssCache_.getSheetByName(name);
   if (!sheet) {
-    sheet = ss.insertSheet(name);
+    sheet = ssCache_.insertSheet(name);
     sheet.setFrozenRows(1);
   }
   ensureHeaders_(sheet, name);
   return sheetCache_[name] = sheet;
 }
 
+function appendRows_(name, rows) {
+  if (!rows || !rows.length) return;
+  var sheet = sheet_(name);
+  var numCols = rows[0].length;
+  if (sheet.getMaxColumns() < numCols) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), numCols - sheet.getMaxColumns());
+  }
+  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, numCols).setValues(rows);
+}
+
 // Run once manually after creating the Sheet, and again after redeploying
 // a version with new columns (it only appends missing headers).
 function setup() {
+  sheetCache_ = {};
   Object.keys(SHEETS).forEach(sheet_);
   return "sheets ready";
 }
@@ -96,6 +109,27 @@ function isoCell_(value) {
   return value == null ? "" : String(value);
 }
 
+function safeCell_(value) {
+  var text = String(value == null ? "" : value);
+  return /^[\s]*[=+\-@]/.test(text) ? "'" + text : text;
+}
+
+// Preserve leading zeros on numeric identifier strings such as cardLast4 ("0123").
+function textIdCell_(value) {
+  var text = String(value == null ? "" : value).trim();
+  if (!text) return "";
+  if (/^0\d+$/.test(text) || /^[\s]*[=+\-@]/.test(text)) return "'" + text;
+  return text;
+}
+
+function readCardLast4Cell_(raw) {
+  if (raw === "" || raw == null) return "";
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return String(Math.trunc(raw)).padStart(4, "0");
+  }
+  return String(raw).replace(/^'/, "").trim();
+}
+
 function readTransactions_() {
   var sheet = sheet_("transactions");
   var values = sheet.getDataRange().getValues();
@@ -113,6 +147,14 @@ function readTransactions_() {
     var mainCategory = v[18] || SUB_TO_MAIN[subCategory] || mapped.mainCategory;
     var txType = v[30] || (kind === "refund" || subCategory === "退款/回饋" ? "refund" : mapped.type);
     var amount = numCell_(v[2]);
+    var sources = v[14] ? String(v[14]).split(",").filter(Boolean) : [];
+    var paymentMethod = v[7] || "unknown";
+    var confidence = Number(v[12]) || 0;
+    // Reconstruct paymentInferred so unconfirmed e-invoice cash guesses can still
+    // merge with a credit card / mobile-pay notification arriving in a later run.
+    var paymentInferred = sources.length === 1 && sources[0] === "einvoice"
+      && paymentMethod === "cash" && confidence < 0.99;
+
     rows.push({
       row: r + 1, id: String(v[0]), occurredAt: isoCell_(v[1]), amount: amount,
       signedAmount: numCell_(v[3]), merchant: merchant, title: merchant,
@@ -122,25 +164,65 @@ function readTransactions_() {
       currency: v[22] || "TWD",
       originalAmount: numCell_(v[23]) != null ? numCell_(v[23]) : amount,
       fxRate: numCell_(v[24]) != null ? numCell_(v[24]) : 1,
-      cardId: v[25] ? String(v[25]) : "", isFixed: boolCell_(v[26]),
+      cardId: v[25] ? String(v[25]).replace(/^'/, "") : "", isFixed: boolCell_(v[26]),
       installmentTotal: numCell_(v[27]), installmentPeriods: numCell_(v[28]),
       installmentIndex: numCell_(v[29]), txType: txType, type: txType,
-      paymentMethod: v[7] || "unknown", cardLast4: String(v[8] || ""), invoiceNo: v[9] || "",
+      paymentMethod: paymentMethod, paymentInferred: paymentInferred,
+      cardLast4: readCardLast4Cell_(v[8]), invoiceNo: v[9] || "",
       kind: kind,
       countsAsExpense: v[11] === "" || v[11] == null
         ? (txType === "expense" || txType === "refund") : boolCell_(v[11]),
-      confidence: Number(v[12]) || 0, needsReview: boolCell_(v[13]),
-      sources: v[14] ? String(v[14]).split(",") : [], fingerprint: v[15] || "",
-      source: (String(v[14] || "").split(",")[0] || ""),
+      confidence: confidence, needsReview: boolCell_(v[13]),
+      sources: sources, fingerprint: v[15] || "",
+      source: sources[0] || "",
       createdAt: isoCell_(v[16]), updatedAt: isoCell_(v[17]),
     });
   }
   return rows;
 }
 
-function safeCell_(value) {
-  var text = String(value == null ? "" : value);
-  return /^[=+\-@]/.test(text) ? "'" + text : text;
+// Read custom keyword rules from the `rules` sheet once per ingest batch.
+// Accepts either internal keys ("credit_card") or Chinese labels ("信用卡").
+function readCustomRules_() {
+  var sheet = sheet_("rules");
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return [];
+  var labelToPayment = {};
+  Object.keys(PAYMENT_METHODS).forEach(function (k) {
+    labelToPayment[PAYMENT_METHODS[k].toLowerCase()] = k;
+    labelToPayment[k.toLowerCase()] = k;
+  });
+  var values = sheet.getRange(2, 1, lastRow - 1, 3).getValues();
+  var rules = [];
+  for (var i = 0; i < values.length; i++) {
+    var kw = normalizeText(values[i][0]).toLowerCase();
+    if (!kw) continue;
+    var cat = normalizeText(values[i][1]);
+    var rawPm = normalizeText(values[i][2]).toLowerCase();
+    var pm = labelToPayment[rawPm] || (rawPm ? values[i][2] : "");
+    rules.push({ keyword: kw, category: cat, paymentMethod: String(pm || "").trim() });
+  }
+  return rules;
+}
+
+function applyCustomRulesToInput_(input, rules) {
+  if (!rules || !rules.length) return input;
+  var haystack = normalizeText(
+    [input.merchant, input.title, input.text, input.body, (input.items || []).join(" ")]
+      .filter(Boolean).join(" ")
+  ).toLowerCase();
+  if (!haystack) return input;
+  for (var i = 0; i < rules.length; i++) {
+    var rule = rules[i];
+    if (haystack.indexOf(rule.keyword) !== -1) {
+      var copy = {};
+      Object.keys(input).forEach(function (k) { copy[k] = input[k]; });
+      if (!copy.category && !copy.subCategory && rule.category) copy.category = rule.category;
+      if (!copy.paymentMethod && rule.paymentMethod) copy.paymentMethod = rule.paymentMethod;
+      return copy;
+    }
+  }
+  return input;
 }
 
 // First defined value among alias keys on obj.
@@ -188,6 +270,7 @@ function normalizeTx_(input, existing) {
   take("sources", ["sources"]);
   take("confidence", ["confidence"]);
   take("createdAt", ["createdAt", "created_at"]);
+  if (src.paymentInferred !== undefined) tx.paymentInferred = !!src.paymentInferred;
   if (src.needsReview !== undefined) tx.needsReview = !!src.needsReview;
   if (src.isFixed !== undefined || src.is_fixed !== undefined) {
     tx.isFixed = boolCell_(src.isFixed !== undefined ? src.isFixed : src.is_fixed);
@@ -201,8 +284,7 @@ function normalizeTx_(input, existing) {
   tx.items = Array.isArray(tx.items) ? tx.items.filter(Boolean) : [];
   tx.merchant = String(tx.merchant || "");
   tx.title = tx.merchant;
-  tx.occurredAt = tx.occurredAt instanceof Date ? tx.occurredAt.toISOString()
-    : String(tx.occurredAt || new Date().toISOString());
+  tx.occurredAt = toIsoDate(tx.occurredAt, new Date().toISOString());
   tx.currency = String(tx.currency || "TWD").toUpperCase();
   var fx = pick_(src, ["fxRate", "fx_rate"]);
   if (fx !== undefined) tx.fxRate = numCell_(fx);
@@ -259,100 +341,177 @@ function normalizeTx_(input, existing) {
   return tx;
 }
 
-function writeTransaction_(input, existingRow) {
-  var tx = normalizeTx_(input, null);
-  var now = new Date().toISOString();
+function serializeTxRow_(tx, nowIso) {
+  var now = nowIso || new Date().toISOString();
   var id = tx.id || Utilities.getUuid();
-  var row = [
+  tx.id = id;
+  return [
     id, tx.occurredAt, tx.amount == null ? "" : tx.amount,
     tx.signedAmount == null ? "" : tx.signedAmount,
     safeCell_(tx.merchant), safeCell_(tx.items.join("、")), tx.category, tx.paymentMethod,
-    tx.cardLast4, tx.invoiceNo || "", tx.kind, tx.countsAsExpense ? "TRUE" : "FALSE",
+    textIdCell_(tx.cardLast4), tx.invoiceNo || "", tx.kind, tx.countsAsExpense ? "TRUE" : "FALSE",
     tx.confidence, tx.needsReview ? "TRUE" : "FALSE", tx.sources.join(","),
     tx.fingerprint, tx.createdAt || now, now,
     tx.mainCategory, tx.subCategory, safeCell_(tx.project), safeCell_(tx.note),
     tx.currency, tx.originalAmount == null ? "" : tx.originalAmount,
-    tx.fxRate == null ? "" : tx.fxRate, tx.cardId, tx.isFixed ? "TRUE" : "FALSE",
+    tx.fxRate == null ? "" : tx.fxRate, textIdCell_(tx.cardId), tx.isFixed ? "TRUE" : "FALSE",
     tx.installmentTotal == null ? "" : tx.installmentTotal,
     tx.installmentPeriods == null ? "" : tx.installmentPeriods,
     tx.installmentIndex == null ? "" : tx.installmentIndex, tx.txType,
   ];
+}
+
+function writeNormalizedTx_(tx, existingRow, nowIso) {
+  var row = serializeTxRow_(tx, nowIso);
   var sheet = sheet_("transactions");
   if (existingRow) sheet.getRange(existingRow, 1, 1, row.length).setValues([row]);
   else sheet.appendRow(row);
-  return id;
+  return tx.id;
+}
+
+function writeTransaction_(input, existingRow) {
+  var tx = normalizeTx_(input, null);
+  return writeNormalizedTx_(tx, existingRow);
 }
 
 var rawSeenCache_ = null;
+function ensureRawSeenCache_() {
+  if (rawSeenCache_) return rawSeenCache_;
+  rawSeenCache_ = {};
+  var sheet = sheet_("raw_events");
+  var lastRow = sheet.getLastRow();
+  if (lastRow > 1) {
+    // Only fetch column D (external_id) instead of all 6 columns with 2000-char raw_text.
+    var values = sheet.getRange(2, 4, lastRow - 1, 1).getValues();
+    for (var i = 0; i < values.length; i++) {
+      if (values[i][0]) rawSeenCache_[String(values[i][0])] = true;
+    }
+  }
+  return rawSeenCache_;
+}
+
 function rawSeen_(externalId) {
   if (!externalId) return false;
-  if (!rawSeenCache_) {
-    rawSeenCache_ = {};
-    var values = sheet_("raw_events").getDataRange().getValues();
-    for (var r = 1; r < values.length; r++) if (values[r][3]) rawSeenCache_[values[r][3]] = true;
-  }
-  return !!rawSeenCache_[externalId];
+  return !!ensureRawSeenCache_()[String(externalId)];
 }
+
 function hashText_(text) {
   var h = 5381;
   for (var i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) >>> 0;
   return h.toString(36);
 }
 
+function resolveReviewQueue_(txIds, nowIso) {
+  if (!txIds || !txIds.length) return;
+  var target = {};
+  txIds.forEach(function (id) { if (id) target[String(id)] = true; });
+  var sheet = sheet_("review_queue");
+  var lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return;
+  var range = sheet.getRange(2, 2, lastRow - 1, 4); // cols B..E (transaction_id..resolved_at)
+  var values = range.getValues();
+  var now = nowIso || new Date().toISOString();
+  var dirty = false;
+  for (var i = 0; i < values.length; i++) {
+    var txId = String(values[i][0] || "");
+    if (target[txId] && !values[i][3]) {
+      values[i][3] = now;
+      dirty = true;
+    }
+  }
+  if (dirty) range.setValues(values);
+}
+
 function ingest_(inputs) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    var existing = readTransactions_();
+    ensureRawSeenCache_();
+    var customRules = readCustomRules_();
+    var now = new Date().toISOString();
     var fresh = [], rawRows = [];
-    inputs.forEach(function (input) {
+    (inputs || []).forEach(function (input) {
+      if (!input) return;
       // Shortcut resends carry no id: fall back to a content hash so the
       // same notification text is only ingested once.
       if (!input.externalId && (input.text || input.body)) {
         input.externalId = "hash:" + hashText_(String(input.text || input.body));
       }
       if (input.externalId && rawSeen_(input.externalId)) return;
-      if (input.externalId) rawSeenCache_[input.externalId] = true;
+      if (input.externalId) rawSeenCache_[String(input.externalId)] = true;
       rawRows.push([
-        Utilities.getUuid(), new Date().toISOString(), input.source || "",
-        input.externalId || "", String(input.text || input.body || "").slice(0, 2000), "received",
+        Utilities.getUuid(), now, input.source || "",
+        input.externalId || "", safeCell_(String(input.text || input.body || "").slice(0, 2000)), "received",
       ]);
-      fresh.push(input);
+      fresh.push(applyCustomRulesToInput_(input, customRules));
     });
-    if (rawRows.length) {
-      var rawSheet = sheet_("raw_events");
-      rawSheet.getRange(rawSheet.getLastRow() + 1, 1, rawRows.length, 6).setValues(rawRows);
-    }
+    if (rawRows.length) appendRows_("raw_events", rawRows);
+    if (!fresh.length) return [];
+
+    var existing = readTransactions_();
+    var existingById = {};
+    existing.forEach(function (tx) { existingById[tx.id] = tx; });
+
     var result = processEvents(existing, fresh);
-    var rowById = {};
-    existing.forEach(function (tx) { rowById[tx.id] = tx.row; });
     var queued = {};
     sheet_("review_queue").getDataRange().getValues().forEach(function (row) {
-      if (row[1] && !row[4]) queued[row[1]] = true;
+      if (row[1] && !row[4]) queued[String(row[1])] = true;
     });
+
+    // Deduplicate writes so multiple inputs merged into one transaction within
+    // the same batch only write a single row to Google Sheets.
+    var processedRefs = [];
+    var normalizedRefs = [];
+    var newTxRows = [];
     var reviewRows = [];
+    var resolvedIds = [];
+
     result.results.forEach(function (r) {
-      var tx = r.transaction;
-      var id = writeTransaction_(tx, tx.id && rowById[tx.id] ? rowById[tx.id] : null);
-      tx.id = id;
-      if (tx.needsReview && !queued[id]) {
-        queued[id] = true;
-        reviewRows.push([Utilities.getUuid(), id, "low confidence or missing amount", new Date().toISOString(), ""]);
+      var refIdx = processedRefs.indexOf(r.transaction);
+      if (refIdx !== -1) {
+        r.transaction = normalizedRefs[refIdx];
+        return;
       }
+      processedRefs.push(r.transaction);
+
+      var prev = r.transaction.id ? existingById[r.transaction.id] : null;
+      var tx = normalizeTx_(r.transaction, prev);
+      if (!tx.id) tx.id = Utilities.getUuid();
+      var serialized = serializeTxRow_(tx, now);
+
+      if (prev && prev.row) {
+        sheet_("transactions").getRange(prev.row, 1, 1, serialized.length).setValues([serialized]);
+      } else {
+        newTxRows.push(serialized);
+      }
+
+      if (tx.needsReview && !queued[tx.id]) {
+        queued[tx.id] = true;
+        reviewRows.push([
+          Utilities.getUuid(), tx.id,
+          tx.amount == null ? "missing amount" : "low confidence or missing amount",
+          now, "",
+        ]);
+      } else if (!tx.needsReview && prev && prev.needsReview) {
+        resolvedIds.push(tx.id);
+      }
+
+      normalizedRefs.push(tx);
+      r.transaction = tx;
     });
-    if (reviewRows.length) {
-      var reviewSheet = sheet_("review_queue");
-      reviewSheet.getRange(reviewSheet.getLastRow() + 1, 1, reviewRows.length, 5).setValues(reviewRows);
-    }
+
+    if (newTxRows.length) appendRows_("transactions", newTxRows);
+    if (reviewRows.length) appendRows_("review_queue", reviewRows);
+    if (resolvedIds.length) resolveReviewQueue_(resolvedIds, now);
+
     return result.results.map(function (r) {
       var t = r.transaction;
-      var mapped = mapLegacyCategory(t.subCategory || t.category, t.kind, t);
       return {
         action: r.action, id: t.id, amount: t.amount, merchant: t.merchant,
         paymentMethod: t.paymentMethod, needsReview: t.needsReview,
-        mainCategory: t.mainCategory || mapped.mainCategory,
-        subCategory: t.subCategory || mapped.subCategory,
-        type: t.txType || (t.kind === "refund" ? "refund" : mapped.type),
+        mainCategory: t.mainCategory,
+        subCategory: t.subCategory,
+        type: t.txType,
       };
     });
   } finally {
@@ -360,9 +519,32 @@ function ingest_(inputs) {
   }
 }
 
+// Extract CSV/TXT rows from a direct attachment or an unencrypted ZIP digest.
+function extractInvoiceRowsFromAttachment_(att) {
+  var name = String(att.getName() || "").toLowerCase();
+  if (/\.(csv|txt)$/.test(name)) {
+    return parseInvoiceAttachment(att.getDataAsString("UTF-8"));
+  }
+  if (/\.zip$/.test(name) && typeof Utilities !== "undefined" && typeof Utilities.unzip === "function") {
+    try {
+      var blobs = Utilities.unzip(att.copyBlob());
+      var rows = [];
+      blobs.forEach(function (b) {
+        if (/\.(csv|txt)$/i.test(String(b.getName() || ""))) {
+          rows = rows.concat(parseInvoiceAttachment(b.getDataAsString("UTF-8")));
+        }
+      });
+      return rows;
+    } catch (err) {
+      // Password-protected or corrupt ZIP: skip silently so mail scan continues.
+      return [];
+    }
+  }
+  return [];
+}
+
 // Scan recent Gmail for bank/payment mail and Ministry of Finance invoice
-// digests ("寄送消費資訊" attachments). Runs on a time trigger; also callable
-// from the PWA "sync now" button. Read-only on mail: never sends or deletes.
+// digests ("寄送消費資訊" CSV/TXT/ZIP attachments). Read-only on mail.
 function scanGmail_(days) {
   var query = "newer_than:" + (days || 3) + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付)";
   var threads = GmailApp.search(query, 0, 50);
@@ -371,26 +553,26 @@ function scanGmail_(days) {
     thread.getMessages().forEach(function (message) {
       var externalId = "gmail:" + message.getId();
       if (rawSeen_(externalId)) return;
+      var receivedAt = message.getDate().toISOString();
       var attachments = message.getAttachments();
       var handledAttachment = false;
       attachments.forEach(function (att) {
-        var name = att.getName().toLowerCase();
-        if (/\.(csv|txt)$/.test(name)) {
-          var rows = parseInvoiceAttachment(att.getDataAsString("UTF-8"));
-          rows.forEach(function (row, i) {
-            row.externalId = externalId + ":" + (row.invoiceNo || i);
-            row.receivedAt = message.getDate().toISOString();
-            inputs.push(row);
-          });
-          if (rows.length) handledAttachment = true;
-        }
+        var rows = extractInvoiceRowsFromAttachment_(att);
+        rows.forEach(function (row, i) {
+          var rowExtId = externalId + ":" + (row.invoiceNo || i);
+          if (rawSeen_(rowExtId)) return;
+          row.externalId = rowExtId;
+          row.receivedAt = receivedAt;
+          inputs.push(row);
+        });
+        if (rows.length) handledAttachment = true;
       });
       if (!handledAttachment) {
         inputs.push({
           source: "gmail",
           externalId: externalId,
-          receivedAt: message.getDate().toISOString(),
-          occurredAt: message.getDate().toISOString(),
+          receivedAt: receivedAt,
+          occurredAt: receivedAt,
           title: message.getSubject(),
           text: message.getPlainBody().slice(0, 4000),
         });
@@ -400,9 +582,8 @@ function scanGmail_(days) {
   return inputs.length ? ingest_(inputs) : [];
 }
 
-// Optional official e-invoice API path. Personal use normally cannot obtain
-// an appID, so the Gmail digest above is the primary route. This stays inert
-// until all three properties are set by the user in Script Properties.
+// Optional official e-invoice API path. Stays inert until all three Script
+// Properties are configured by the user.
 function scanEinvoiceApi_() {
   var appId = prop_("EINVOICE_APP_ID");
   var carrierId = prop_("CARRIER_ID");
@@ -420,27 +601,33 @@ function scanEinvoiceApi_() {
   var response = UrlFetchApp.fetch("https://api.einvoice.nat.gov.tw/PB2CAPIVAN/invServ/InvServ", {
     method: "post", payload: payload, muteHttpExceptions: true,
   });
-  var data = JSON.parse(response.getContentText() || "{}");
+  var status = typeof response.getResponseCode === "function" ? response.getResponseCode() : 200;
+  if (status < 200 || status >= 300) return { ok: false, error: "einvoice http " + status };
+  var data = {};
+  try { data = JSON.parse(response.getContentText() || "{}"); } catch (err) { return { ok: false, error: "einvoice invalid json" }; }
+  if (data.code && String(data.code) !== "200") return { ok: false, error: data.msg || ("einvoice code " + data.code) };
   var details = data.details || [];
-  var inputs = details.map(function (d) {
-    return {
-      source: "einvoice", externalId: "inv:" + d.invNum, invoiceNo: d.invNum,
-      occurredAt: d.invDate, amount: Number(d.amount) || null,
+  var inputs = [];
+  details.forEach(function (d) {
+    if (!d || !d.invNum) return;
+    var extId = "inv:" + d.invNum;
+    if (rawSeen_(extId)) return;
+    inputs.push({
+      source: "einvoice", externalId: extId, invoiceNo: d.invNum,
+      occurredAt: toIsoDate(d.invDate, now.toISOString()),
+      amount: Number(d.amount) || null,
       merchant: d.sellerName || "", text: d.invNum + " " + (d.sellerName || ""),
-    };
+    });
   });
   return inputs.length ? ingest_(inputs) : [];
 }
 
 function scheduledScan() {
-  scanGmail_(3);
-  scanEinvoiceApi_();
+  try { scanGmail_(3); } catch (err) { console.error("scanGmail_ failed:", err); }
+  try { scanEinvoiceApi_(); } catch (err) { console.error("scanEinvoiceApi_ failed:", err); }
 }
 
-
-// Structured insert-or-update by id. A client-supplied id that is not found
-// is inserted with that id; no id gets a fresh UUID. Caller holds no lock:
-// this takes the script lock itself.
+// Structured insert-or-update by id.
 function upsertTransaction_(input) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -456,12 +643,85 @@ function upsertTransaction_(input) {
     if (tx.amount == null || tx.amount <= 0) return { ok: false, error: "amount required" };
     if (!tx.merchant) tx.merchant = tx.subCategory;
     tx.title = tx.merchant;
-    if (!existing && (input.confidence === undefined)) tx.confidence = 1;
+    if (!existing && input.confidence === undefined) tx.confidence = 1;
     if (input.needsReview === undefined) tx.needsReview = false;
     var row = existing ? existing.row : null;
+    var now = new Date().toISOString();
     delete tx.row;
-    tx.id = writeTransaction_(tx, row);
+    tx.id = writeNormalizedTx_(tx, row, now);
+    if (!tx.needsReview && existing && existing.needsReview) {
+      resolveReviewQueue_([tx.id], now);
+    }
     return { ok: true, created: !existing, transaction: tx };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Batch upsert in a single lock & single sheet read (10-30x faster than N sequential POSTs).
+function batchUpsertTransactions_(items) {
+  if (!Array.isArray(items) || !items.length) return { ok: true, count: 0, transactions: [] };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var all = readTransactions_();
+    var byId = {};
+    all.forEach(function (t) { byId[t.id] = t; });
+    var now = new Date().toISOString();
+    var sheet = sheet_("transactions");
+    var toAppend = [];
+    var saved = [];
+    var resolved = [];
+
+    items.forEach(function (input) {
+      if (!input) return;
+      var existing = input.id ? byId[String(input.id)] || null : null;
+      var tx = normalizeTx_(input, existing);
+      if (tx.amount == null || tx.amount <= 0) return;
+      if (!tx.merchant) tx.merchant = tx.subCategory;
+      tx.title = tx.merchant;
+      if (!existing && input.confidence === undefined) tx.confidence = 1;
+      if (input.needsReview === undefined) tx.needsReview = false;
+      var rowNo = existing ? existing.row : null;
+      delete tx.row;
+      var serialized = serializeTxRow_(tx, now);
+      if (rowNo) {
+        sheet.getRange(rowNo, 1, 1, serialized.length).setValues([serialized]);
+      } else {
+        toAppend.push(serialized);
+      }
+      if (!tx.needsReview && existing && existing.needsReview) resolved.push(tx.id);
+      byId[tx.id] = Object.assign({ row: rowNo }, tx);
+      saved.push(tx);
+    });
+
+    if (toAppend.length) appendRows_("transactions", toAppend);
+    if (resolved.length) resolveReviewQueue_(resolved, now);
+    return { ok: true, count: saved.length, transactions: saved };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Batch delete in descending row order within a single lock.
+function batchDeleteTransactions_(ids) {
+  if (!Array.isArray(ids) || !ids.length) return { ok: true, count: 0, deleted: [] };
+  var want = {};
+  ids.forEach(function (id) { if (id) want[String(id)] = true; });
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    var all = readTransactions_();
+    var hits = all.filter(function (t) { return want[t.id]; })
+      .sort(function (a, b) { return b.row - a.row; });
+    var sheet = sheet_("transactions");
+    var deleted = [];
+    hits.forEach(function (t) {
+      sheet.deleteRow(t.row);
+      deleted.push(t.id);
+    });
+    if (deleted.length) resolveReviewQueue_(deleted);
+    return { ok: true, count: deleted.length, deleted: deleted };
   } finally {
     lock.releaseLock();
   }
@@ -476,6 +736,7 @@ function deleteTransaction_(id) {
     for (var i = 0; i < all.length; i++) {
       if (all[i].id === String(id)) {
         sheet_("transactions").deleteRow(all[i].row);
+        resolveReviewQueue_([String(id)]);
         return { ok: true, deleted: String(id) };
       }
     }
@@ -529,10 +790,11 @@ function saveSettings_(settings) {
     var sheet = sheet_("settings");
     var rows = readSettingsRows_();
     var keep = {};
+    var toAppend = [];
     chunks.forEach(function (pair) {
       keep[pair[0]] = true;
       if (rows[pair[0]]) sheet.getRange(rows[pair[0]].row, 1, 1, 2).setValues([pair]);
-      else sheet.appendRow(pair);
+      else toAppend.push(pair);
     });
     // Remove the single-key form / stale chunks from a previous save.
     var stale = Object.keys(rows)
@@ -542,6 +804,7 @@ function saveSettings_(settings) {
       .map(function (key) { return rows[key].row; })
       .sort(function (a, b) { return b - a; });
     stale.forEach(function (row) { sheet.deleteRow(row); });
+    if (toAppend.length) appendRows_("settings", toAppend);
     return { ok: true, chars: text.length, chunks: chunks.length };
   } finally {
     lock.releaseLock();
@@ -580,8 +843,14 @@ function doPost(e) {
       upserted.action = "upsert";
       return json_(upserted);
     }
+    if (action === "batchUpsert") {
+      return json_(batchUpsertTransactions_(body.transactions || []));
+    }
     if (action === "delete") {
       return json_(deleteTransaction_(body.id || (body.transaction && body.transaction.id)));
+    }
+    if (action === "batchDelete") {
+      return json_(batchDeleteTransactions_(body.ids || []));
     }
     if (action === "getSettings") return json_(getSettings_());
     if (action === "saveSettings") {
@@ -647,20 +916,26 @@ function doPost(e) {
       var confirmLock = LockService.getScriptLock();
       confirmLock.waitLock(20000);
       try {
-      var txs = readTransactions_();
-      for (var i = 0; i < txs.length; i++) {
-        if (txs[i].id === String(body.id || "")) {
-          var patch = body.transaction || body;
-          var confirmed = normalizeTx_(patch, txs[i]);
-          confirmed.needsReview = false;
-          confirmed.confidence = Math.max(confirmed.confidence || 0, 0.95);
-          var row = txs[i].row;
-          delete confirmed.row;
-          confirmed.id = writeTransaction_(confirmed, row);
-          return json_({ ok: true, transaction: confirmed });
+        var txs = readTransactions_();
+        for (var i = 0; i < txs.length; i++) {
+          if (txs[i].id === String(body.id || "")) {
+            var patch = body.transaction || body;
+            var confirmed = normalizeTx_(patch, txs[i]);
+            if (confirmed.amount == null || confirmed.amount <= 0) {
+              return json_({ ok: false, error: "amount required" });
+            }
+            confirmed.needsReview = false;
+            confirmed.paymentInferred = false;
+            confirmed.confidence = Math.max(confirmed.confidence || 0, 0.99);
+            var row = txs[i].row;
+            var now = new Date().toISOString();
+            delete confirmed.row;
+            confirmed.id = writeNormalizedTx_(confirmed, row, now);
+            resolveReviewQueue_([confirmed.id], now);
+            return json_({ ok: true, transaction: confirmed });
+          }
         }
-      }
-      return json_({ ok: false, error: "not found" });
+        return json_({ ok: false, error: "not found" });
       } finally { confirmLock.releaseLock(); }
     }
   } catch (err) {

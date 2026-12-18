@@ -29,17 +29,17 @@ const LEGACY_CATEGORY = {
 // Keyword rules, most specific first: [subCategory, type, pattern].
 // type is expense | income | fund here (refund is handled separately).
 const LEDGER_RULES = [
-  ["薪資獎金", "income", /薪水|薪資|獎金|年終|salary|bonus/i],
-  ["投資股息", "income", /股息|配息|股利|利息|dividend/i],
+  ["薪資獎金", "income", /薪水|薪資|獎金|年終|\bsalary\b|\bbonus\b/i],
+  ["投資股息", "income", /股息|配息|股利|利息|\bdividend\b/i],
   ["副業收入", "income", /副業|接案|兼職|外快|稿費|分潤/],
   ["其他進帳", "income", /紅包|中獎|獎學金|補助|退稅/],
   ["投資與繳款", "fund", /繳卡費|信用卡.*(繳款|還款|扣繳)|卡費|股票|基金|證券|投資|儲值|加值|提款|轉帳|匯款|繳貸款|還貸款/],
-  ["旅遊住宿", "expense", /機票|飯店|旅館|酒店|住宿|民宿|旅遊|旅行|agoda|booking\.com|airbnb|expedia/i],
+  ["旅遊住宿", "expense", /機票|飯店|旅館|酒店|住宿|民宿|旅行社|旅遊|旅行|agoda|booking\.com|airbnb|expedia/i],
   ["保險與稅費", "expense", /保險|保費|健保|勞保|稅|牌照稅|燃料稅|所得稅/],
-  ["通訊與訂閱", "expense", /電信|中華電信|台灣大哥大|遠傳|亞太|手機費|電話費|網路費|寬頻|光纖|訂閱|netflix|spotify|youtube|disney|icloud|google one|chatgpt|會員費/i],
+  ["通訊與訂閱", "expense", /電信|中華電信|台灣大哥大|遠傳|亞太|手機費|電話費|網路費|寬頻|光纖|訂閱|netflix|spotify|youtube|disney|icloud|google\s*one|chatgpt|會員費/i],
   ["居住與水電", "expense", /房租|租金|管理費|電費|水費|瓦斯|水電|台電|自來水/],
-  ["餐飲美食", "expense", /午餐|晚餐|早餐|宵夜|餐廳|餐飲|便當|雞排|拉麵|麵|飯|咖啡|飲料|手搖|奶茶|星巴克|麥當勞|肯德基|超商|便利商店|7-?eleven|全家|萊爾富|小吃|火鍋|燒烤|壽司|披薩|漢堡|food|cafe|restaurant/i],
-  ["交通與愛車", "expense", /捷運|公車|計程車|uber|加油|油錢|停車|高鐵|台鐵|火車|悠遊卡|一卡通|過路費|etc|修車|保養|輪胎/i],
+  ["餐飲美食", "expense", /午餐|晚餐|早餐|宵夜|餐廳|餐飲|便當|雞排|拉麵|麵|飯|咖啡|飲料|手搖|奶茶|星巴克|麥當勞|肯德基|超商|便利商店|7-?eleven|7-?11|全家|萊爾富|ok超商|小吃|火鍋|燒烤|壽司|披薩|漢堡|\bfood\b|\bcafe\b|\brestaurant\b/i],
+  ["交通與愛車", "expense", /捷運|公車|計程車|uber|加油|油錢|停車|高鐵|台鐵|火車|悠遊卡|一卡通|過路費|\betc\b|修車|保養|輪胎/i],
   ["醫療保健", "expense", /藥局|診所|醫院|牙醫|看醫生|掛號|保健|維他命|眼鏡|醫療|復健/i],
   ["休閒娛樂", "expense", /電影|遊戲|steam|演唱會|展覽|ktv|唱歌|玩具|書|漫畫|娛樂/i],
   ["購物消費", "expense", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多|衣服|鞋|包包|購物|買/i],
@@ -143,31 +143,44 @@ export function installmentInfo(total, periods, index) {
 }
 
 const CURRENCY_WORDS = [
-  ["JPY", /日幣|日圓|日元|円|jpy|yen/i],
-  ["USD", /美金|美元|usd/i],
-  ["EUR", /歐元|eur/i],
-  ["KRW", /韓元|韓幣|krw/i],
-  ["CNY", /人民幣|cny|rmb/i],
-  ["HKD", /港幣|港元|hkd/i],
-  ["GBP", /英鎊|gbp/i],
-  ["TWD", /台幣|新台幣|twd|nt\$/i],
+  ["JPY", /日幣|日圓|日元|円|\b(?:jpy|yen)\b/i],
+  ["USD", /美金|美元|\busd\b/i],
+  ["EUR", /歐元|\beur\b/i],
+  ["KRW", /韓元|韓幣|\bkrw\b/i],
+  ["THB", /泰銖|銖|\bthb\b/i],
+  ["VND", /越南盾|越盾|\bvnd\b/i],
+  ["CNY", /人民幣|\b(?:cny|rmb)\b/i],
+  ["HKD", /港幣|港元|\bhkd\b/i],
+  ["GBP", /英鎊|\bgbp\b/i],
+  ["TWD", /台幣|新台幣|\btwd\b|nt\$/i],
 ];
 
 const QUICK_PAYMENT = [
   ["line_pay", /line\s*pay|linepay/i],
-  ["jkopay", /街口|jko\s*pay/i],
-  ["pxpay_plus", /全支付|pxpay/i],
+  ["jkopay", /街口支付|街口|jko\s*pay|jkopay/i],
+  ["pxpay_plus", /全支付|pxpay(?:\s*plus)?/i],
   ["easycard", /悠遊卡|easycard/i],
-  ["ipas", /一卡通|i\s*pass/i],
+  ["ipas", /一卡通|i\s*pass|ipass/i],
   ["credit_card", /信用卡|刷卡|credit\s*card/i],
-  ["bank_card", /金融卡|簽帳金融|debit/i],
-  ["bank_transfer", /轉帳|匯款/i],
+  ["bank_card", /簽帳金融卡|金融卡|簽帳金融|\bdebit(?:\s*card)?\b/i],
+  ["bank_transfer", /銀行轉帳|轉帳|匯款/i],
   ["company_points", /公司點數/],
-  ["cash", /現金|cash/i],
+  ["cash", /現金|\bcash\b/i],
 ];
 
+// Pre-compiled global cleanup regexes so parseQuickEntry avoids recompiling RegExp on each call.
+const QUICK_CLEAN_RES = [
+  ...QUICK_PAYMENT.map(([, p]) => new RegExp(p.source, "gi")),
+  ...CURRENCY_WORDS.map(([, p]) => new RegExp(p.source, "gi")),
+  /nt\$|\$|元|匯率|退款|退貨|刷退|\brefund\b/gi,
+];
+
+// Common Taiwanese store names containing numbers so digits inside brand names
+// (e.g. "85度C", "7-11", "50嵐") are not mistaken for the transaction amount.
+const BRAND_NUMBER_RE = /7-?11|7-?eleven|85\s*度\s*c|50\s*嵐|21\s*(?:世紀|風味館)|31\s*冰淇淋|12\s*mini|101(?=\s*(?:大樓|購物|百貨|美食))/gi;
+
 // Parse one-line quick entries such as:
-//   「午餐 150」「現金雞排85」「薪水 50000」「日幣拉麵 1200 JPY 0.21」
+//   「午餐 150」「現金雞排85」「85度C 奶茶 45」「日幣拉麵 1200 JPY 0.21」
 // opts: { usualPaymentMethod, cards?: [{id, name, last4}] }
 // A foreign amount without an fx rate returns amount: null (needsReview).
 export function parseQuickEntry(text, opts) {
@@ -192,65 +205,101 @@ export function parseQuickEntry(text, opts) {
     rest = (rest.slice(0, fxMatch.index) + " " + rest.slice(fxMatch.index + fxMatch[0].length)).trim();
   }
 
+  // Payment method: explicit keyword > matched card > usual > default.
+  let paymentMethod = "";
+  for (const [method, pattern] of QUICK_PAYMENT) {
+    if (pattern.test(rest)) { paymentMethod = method; break; }
+  }
+
+  // Strip matched card name/last4 BEFORE number extraction, but only treat a
+  // bare 4-digit token as card.last4 when there is another number for the amount
+  // (so "午餐 1200" with a card ending in 1200 still records NT$1,200).
+  let cardId = "", cardLast4 = "";
+  const rawNumericCount = (rest.match(/[0-9][0-9,]*(?:\.[0-9]+)?/g) || []).length;
+  for (const card of options.cards || []) {
+    if (!card) continue;
+    const name = card.name || card.label || "";
+    const last4 = String(card.last4 || card.cardLast4 || "").trim();
+    const hasName = Boolean(name && rest.includes(name));
+    let hasLast4 = false;
+    let explicitLast4Re = null;
+    let tokenLast4Re = null;
+    if (/^\d{4}$/.test(last4)) {
+      explicitLast4Re = new RegExp(`(?:末四碼|末4碼|卡號末?|尾號|\\*+)[:：]?\\s*${last4}(?=$|[^0-9])`);
+      tokenLast4Re = new RegExp(`(^|[^0-9.,])${last4}(?=$|[^0-9.,])`);
+      hasLast4 = explicitLast4Re.test(rest) || ((hasName || rawNumericCount >= 2) && tokenLast4Re.test(rest));
+    }
+    if (hasName || hasLast4) {
+      cardId = card.id || "";
+      cardLast4 = last4;
+      if (!paymentMethod) paymentMethod = "credit_card";
+      if (hasName) rest = rest.split(name).join(" ");
+      if (hasLast4) {
+        if (explicitLast4Re && explicitLast4Re.test(rest)) {
+          rest = rest.replace(explicitLast4Re, " ");
+        } else if (tokenLast4Re && tokenLast4Re.test(rest)) {
+          rest = rest.replace(tokenLast4Re, "$1 ");
+        } else if (hasName && rest.includes(last4)) {
+          rest = rest.replace(last4, " ");
+        }
+      }
+      break;
+    }
+  }
+
   let currency = "TWD";
   for (const [code, pattern] of CURRENCY_WORDS) {
     if (pattern.test(rest)) { currency = code; break; }
   }
 
-  // Strip matched card name/last4 first so 1234 is not read as the amount.
-  let cardId = "", cardLast4 = "";
-  for (const card of options.cards || []) {
-    const name = card && (card.name || card.label);
-    const last4 = card && String(card.last4 || card.cardLast4 || "");
-    if ((name && rest.includes(name)) || (last4 && rest.includes(last4))) {
-      cardId = card.id || ""; cardLast4 = last4;
-      if (name) rest = rest.split(name).join(" ");
-      if (last4) rest = rest.split(last4).join(" ");
-      break;
-    }
-  }
-
-  // Numbers left in the text, with positions.
-  const numbers = [...rest.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)]
-    .map((m) => ({ raw: m[0], value: Number(m[0].replace(/,/g, "")), index: m.index }));
+  // Mask digits inside brand names with equal-length spaces so character indices stay aligned.
+  const scanRest = rest.replace(BRAND_NUMBER_RE, (m) => " ".repeat(m.length));
+  const numbers = [...scanRest.matchAll(/[0-9][0-9,]*(?:\.[0-9]+)?/g)].map((m) => {
+    const start = m.index;
+    const end = start + m[0].length;
+    const before = scanRest.slice(0, start);
+    const after = scanRest.slice(end);
+    const hasMoneyMarker = /(?:NT\$|TWD|新台幣|\$)\s*$/i.test(before)
+      || /^\s*(?:元|塊|TWD|NTD)\b/i.test(after);
+    const isQuantityCounter = /^\s*[號樓層個杯份顆袋瓶包隻張堂節次歲度]/.test(after);
+    return {
+      raw: m[0],
+      value: Number(m[0].replace(/,/g, "")),
+      index: start,
+      end,
+      hasMoneyMarker,
+      isQuantityCounter,
+    };
+  });
 
   let originalAmount = null;
+  const consumedSpans = [];
   if (numbers.length) {
     if (currency !== "TWD" && fxRate == null && numbers.length >= 2) {
       // 「1200 JPY 0.21」/「USD 50 32」: first number is the amount,
       // the trailing one is the fx rate.
       originalAmount = numbers[0].value;
       fxRate = numbers[numbers.length - 1].value;
-      numbers.splice(numbers.length - 1, 1);
-      numbers.splice(0, 1);
+      consumedSpans.push(numbers[0], numbers[numbers.length - 1]);
     } else {
-      // Prefer the largest / last plausible amount; drop it from the title.
-      const pick = numbers.reduce((a, b) => (b.value >= a.value ? b : a));
+      const moneyMarked = numbers.filter((n) => n.hasMoneyMarker);
+      const nonCounter = numbers.filter((n) => !n.isQuantityCounter);
+      const pool = moneyMarked.length ? moneyMarked : (nonCounter.length ? nonCounter : numbers);
+      const pick = pool.reduce((a, b) => (b.value >= a.value ? b : a));
       originalAmount = pick.value;
-      numbers.splice(numbers.indexOf(pick), 1);
+      consumedSpans.push(pick);
     }
   }
-  // Remove consumed number tokens (amount + fx) from the title text.
+
+  // Remove consumed number tokens (amount + fx) by exact character span.
   let title = rest;
-  const consumed = [];
-  if (originalAmount != null) consumed.push(originalAmount);
-  if (fxRate != null && currency !== "TWD") consumed.push(fxRate);
-  for (const value of consumed) {
-    let removed = false;
-    title = title.replace(/[0-9][0-9,]*(?:\.[0-9]+)?/g, (token) => {
-      if (!removed && Number(token.replace(/,/g, "")) === value) { removed = true; return " "; }
-      return token;
+  consumedSpans
+    .sort((a, b) => b.index - a.index)
+    .forEach((span) => {
+      title = title.slice(0, span.index) + " " + title.slice(span.end);
     });
-  }
 
-  // Payment method: explicit keyword > matched card > usual > default.
-  let paymentMethod = "";
-  for (const [method, pattern] of QUICK_PAYMENT) {
-    if (pattern.test(rest)) { paymentMethod = method; break; }
-  }
-  if (cardId && !paymentMethod) paymentMethod = "credit_card";
-
-  const isRefund = /退款|退貨|刷退|refund/i.test(rest);
+  const isRefund = /退款|退貨|刷退|\brefund\b/i.test(rest);
   const mapped = mapLegacyCategory("", isRefund ? "refund" : "", rest);
   // mapLegacyCategory with no kind already keyword-infers income/fund/expense.
   const type = isRefund ? "refund" : mapped.type;
@@ -259,11 +308,8 @@ export function parseQuickEntry(text, opts) {
       || (type === "income" || type === "fund" ? "bank_transfer" : "cash");
   }
 
+  for (const re of QUICK_CLEAN_RES) title = title.replace(re, " ");
   title = title
-    .replace(/line\s*pay|linepay|街口支付|街口|全支付|悠遊卡|一卡通|信用卡|金融卡|刷卡|公司點數|現金|轉帳|匯款|cash/gi, " ")
-    .replace(/日幣|日圓|日元|美金|美元|歐元|韓元|韓幣|人民幣|港幣|港元|英鎊|台幣|新台幣|円/gi, " ")
-    .replace(/\b(jpy|usd|eur|krw|cny|rmb|hkd|gbp|twd|yen)\b/gi, " ")
-    .replace(/nt\$|\$|元|匯率/gi, " ")
     .replace(/\s+/g, " ")
     .replace(/^[\s,，。:：\-]+|[\s,，。:：\-]+$/g, "")
     .trim();
@@ -315,7 +361,8 @@ function ledgerExpiryKey(card) {
 //     rates: { general, overseas, <channel>: rate }, rate|rewardRate,
 //     overseasRate, overseasFee|foreignFee, rewardCap|cap|monthlyCap }
 // Rates/fees may be decimals (0.03) or percents (3).
-// opts: { amount, channel, overseas, monthSpendByCard: {cardId: spend}, today }
+// opts: { amount, channel, overseas, monthSpendByCard: {cardId: spend},
+//         monthRewardByCard?: {cardId: reward}, today }
 // Returns [{ card, netRate, reward, capRemaining, reason }] best first.
 // capRemaining is null when the card has no cap.
 export function recommendCards(cards, opts) {
@@ -326,6 +373,7 @@ export function recommendCards(cards, opts) {
     ? new Date().toISOString().slice(0, 10)
     : todayRaw.toISOString().slice(0, 10);
   const spendByCard = options.monthSpendByCard || {};
+  const rewardByCard = options.monthRewardByCard || {};
 
   const ranked = [];
   for (const card of cards || []) {
@@ -367,15 +415,22 @@ export function recommendCards(cards, opts) {
       : card.cap != null ? card.cap : card.monthlyCap);
     let capRemaining = null;
     if (cap != null && cap > 0) {
+      const rawUsed = rewardByCard[card.id] != null ? rewardByCard[card.id]
+        : rewardByCard[card.name] != null ? rewardByCard[card.name]
+        : card.last4 != null ? rewardByCard[card.last4] : null;
+      const explicitUsed = rawUsed != null && rawUsed !== "" ? ledgerNum(rawUsed) : null;
       const monthSpend = ledgerNum(
         spendByCard[card.id] != null ? spendByCard[card.id]
         : spendByCard[card.name] != null ? spendByCard[card.name]
-        : card.last4 != null ? spendByCard[card.last4] : null) || 0;
-      capRemaining = Math.max(0, ledgerRound2(cap - monthSpend * rate));
+        : card.last4 != null ? spendByCard[card.last4] : null
+      ) || 0;
+      const usedReward = explicitUsed != null ? explicitUsed : monthSpend * rate;
+      capRemaining = Math.max(0, ledgerRound2(cap - usedReward));
     }
-    let reward = amount * netRate;
-    if (capRemaining != null) reward = Math.min(reward, capRemaining);
-    reward = ledgerRound2(reward);
+    // Cap applies to gross bank reward; foreign transaction fee is still charged in full.
+    let grossReward = amount * rate;
+    if (capRemaining != null) grossReward = Math.min(grossReward, capRemaining);
+    const reward = ledgerRound2(grossReward - amount * fee);
 
     const pct = (r) => `${ledgerRound2(r * 100)}%`;
     let reason = fee

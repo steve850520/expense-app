@@ -210,3 +210,72 @@ test("manual structured + quick text, confirm, unauthorized", () => {
   }).text);
   assert.equal(denied.ok, false);
 });
+
+test("same-batch merge deduplicates writes, cross-run einvoice merges with card, leading-zero last4, review_queue resolves", () => {
+  const { context, sheets, post } = loadBackend();
+  context.setup();
+
+  // Add a custom rule to the rules sheet.
+  sheets.rules.appendRow(["路易莎", "餐飲美食", "信用卡"]);
+
+  // 1) Cross-run merge: first an e-invoice (inferred cash), then a credit card notification with leading-zero last4 "0123".
+  context.ingest_([
+    { source: "einvoice", externalId: "inv:AB99887766", invoiceNo: "AB99887766", occurredAt: "2026-12-10T03:00:00Z", amount: 356, merchant: "全聯福利中心", items: ["鮮奶"] },
+  ]);
+  const countAfterInv = sheets.transactions.getLastRow();
+  context.ingest_([
+    { source: "notification", externalId: "notif:1", occurredAt: "2026-12-10T03:01:00Z", text: "信用卡於全聯福利中心消費 NT$356，末四碼0123" },
+  ]);
+  assert.equal(sheets.transactions.getLastRow(), countAfterInv, "card notice should merge into existing einvoice row");
+  const merged = post({ action: "list", month: "2026-12" }).transactions.find((t) => t.invoiceNo === "AB99887766");
+  assert.equal(merged.paymentMethod, "credit_card");
+  assert.equal(merged.cardLast4, "0123");
+
+  // 2) Same-batch merge of two brand-new events writes only 1 new row, not 2.
+  const beforeBatch = sheets.transactions.getLastRow();
+  const batchRes = context.ingest_([
+    { source: "notification", externalId: "notif:2", occurredAt: "2026-12-11T05:00:00Z", text: "信用卡於路易莎消費 NT$125，末四碼0456" },
+    { source: "einvoice", externalId: "inv:CD11223344", invoiceNo: "CD11223344", occurredAt: "2026-12-11T05:02:00Z", amount: 125, merchant: "路易莎咖啡", items: ["莊園拿鐵"] },
+  ]);
+  assert.equal(sheets.transactions.getLastRow(), beforeBatch + 1, "same-batch merge must only write 1 row");
+  assert.equal(batchRes[0].id, batchRes[1].id);
+
+  // 3) Low-confidence item enters review_queue and gets resolved_at set upon confirm.
+  const lowRes = post({ action: "ingest", externalId: "notif:low1", text: "不知名通知" });
+  const lowId = lowRes.results[0].id;
+  const rqBefore = sheets.review_queue.rows.find((r) => r[1] === lowId);
+  assert.ok(rqBefore && !rqBefore[4], "review_queue row should be unresolved initially");
+  const conf = post({ action: "confirm", id: lowId, amount: 99, merchant: "補齊商店" });
+  assert.equal(conf.ok, true);
+  const rqAfter = sheets.review_queue.rows.find((r) => r[1] === lowId);
+  assert.ok(rqAfter && rqAfter[4], "review_queue row should have resolved_at set after confirm");
+
+  // 4) batchUpsert and batchDelete handle multiple items in a single lock/request.
+  const bUp = post({
+    action: "batchUpsert",
+    transactions: [
+      { id: "b-1", merchant: "早餐", amount: 65, subCategory: "餐飲美食", occurredAt: "2026-12-12" },
+      { id: "b-2", merchant: "捷運", amount: 35, subCategory: "交通與愛車", occurredAt: "2026-12-12" },
+    ],
+  });
+  assert.equal(bUp.ok, true);
+  assert.equal(bUp.count, 2);
+
+  const bUpdate = post({
+    action: "batchUpsert",
+    transactions: [
+      { id: "b-1", merchant: "早餐", amount: 75, subCategory: "餐飲美食", project: "台北" },
+      { id: "b-2", merchant: "捷運", amount: 35, subCategory: "交通與愛車", project: "台北" },
+    ],
+  });
+  assert.equal(bUpdate.count, 2);
+  const afterBatchList = post({ action: "list", month: "2026-12" }).transactions;
+  assert.equal(afterBatchList.find((t) => t.id === "b-1").amount, 75);
+  assert.equal(afterBatchList.find((t) => t.id === "b-2").project, "台北");
+
+  const bDel = post({ action: "batchDelete", ids: ["b-1", "b-2"] });
+  assert.equal(bDel.ok, true);
+  assert.equal(bDel.count, 2);
+  const afterDelList = post({ action: "list", month: "2026-12" }).transactions;
+  assert.equal(afterDelList.some((t) => t.id === "b-1" || t.id === "b-2"), false);
+});

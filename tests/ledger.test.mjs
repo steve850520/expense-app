@@ -229,3 +229,50 @@ test("quick entry recognizes company points payment", () => {
   assert.equal(tx.title, "午餐");
   assert.equal(tx.amount, 150);
 });
+
+test("quick entry handles numeric brand names, card last4 ambiguity, pxpay cleanup, THB/VND", () => {
+  const b1 = parseQuickEntry("85度C 奶茶 45");
+  assert.equal(b1.amount, 45);
+  assert.equal(b1.title, "85度C 奶茶");
+  assert.equal(b1.subCategory, "餐飲美食");
+
+  const b2 = parseQuickEntry("50嵐 四季春 35");
+  assert.equal(b2.amount, 35);
+  assert.equal(b2.title, "50嵐 四季春");
+
+  const b3 = parseQuickEntry("7-11 購物袋 2");
+  assert.equal(b3.amount, 2);
+  assert.equal(b3.title, "7-11 購物袋");
+
+  // Single number matching a card's last4 must remain the purchase amount.
+  const cards = [{ id: "c1200", name: "台新卡", last4: "1200" }];
+  const onlyAmount = parseQuickEntry("聚餐 1200", { cards });
+  assert.equal(onlyAmount.amount, 1200);
+  assert.equal(onlyAmount.cardId, "");
+
+  const withCard = parseQuickEntry("聚餐 150 1200", { cards });
+  assert.equal(withCard.amount, 150);
+  assert.equal(withCard.cardId, "c1200");
+  assert.equal(withCard.cardLast4, "1200");
+
+  const px = parseQuickEntry("雞排 85 pxpay");
+  assert.equal(px.paymentMethod, "pxpay_plus");
+  assert.equal(px.title, "雞排");
+
+  const thb = parseQuickEntry("泰銖按摩 500 THB 0.95");
+  assert.equal(thb.currency, "THB");
+  assert.equal(thb.amount, 475);
+});
+
+test("recommendCards caps gross reward before deducting uncapped overseas fee", () => {
+  const cards = [
+    { id: "capped", name: "高回饋低上限卡", rates: { overseas: 0.03 }, overseasFee: 0.015, rewardCap: 600 },
+    { id: "uncapped", name: "無上限海外卡", rates: { overseas: 0.025 }, overseasFee: 0.015 },
+  ];
+  const ranked = recommendCards(cards, { amount: 50000, overseas: true, today: "2026-12-17" });
+  // capped: min(1500, 600) - 750 = -150; uncapped: 1250 - 750 = +500
+  assert.equal(ranked[0].card.id, "uncapped");
+  assert.equal(ranked[0].reward, 500);
+  assert.equal(ranked[1].card.id, "capped");
+  assert.equal(ranked[1].reward, -150);
+});

@@ -109,10 +109,26 @@ test("failed, preauth, OTP and ads are not expenses", () => {
 });
 
 test("amount ignores balance, invoice tax id is not an amount, Taipei day", async () => {
-  const { parseAmount, taipeiDay, isSameTransaction } = await import("../src/core.mjs");
+  const { parseAmount, taipeiDay, isSameTransaction, toIsoDate } = await import("../src/core.mjs");
   assert.equal(parseAmount("餘額 NT$20,000 消費 NT$356"), 356);
   assert.equal(parseInvoiceAttachment("2026/12/17,AB12345678,全聯,12345678,356,牛奶")[0].amount, 356);
   assert.equal(taipeiDay("2026-12-16T17:00:00Z"), "2026-12-17");
   assert.equal(isSameTransaction(
     { invoiceNo: "AB12345678", amount: 100 }, { invoiceNo: "AB12345678", amount: 101 }), true);
+  // Short merchant collision guards
+  assert.equal(isSameTransaction(
+    { merchant: "全家", amount: 100, kind: "expense", occurredAt: at, paymentMethod: "cash" },
+    { merchant: "全家便利商店", amount: 100, kind: "expense", occurredAt: at, paymentMethod: "cash" }
+  ), true);
+  assert.equal(isSameTransaction(
+    { merchant: "全家", amount: 100, kind: "expense", occurredAt: at, paymentMethod: "cash" },
+    { merchant: "全家福鞋業", amount: 100, kind: "expense", occurredAt: at, paymentMethod: "cash" }
+  ), false);
+  assert.equal(isSameTransaction(
+    { merchant: "餐", amount: 100, kind: "expense", occurredAt: at, paymentMethod: "cash" },
+    { merchant: "麥當勞餐廳", amount: 100, kind: "expense", occurredAt: at, paymentMethod: "cash" }
+  ), false);
+  // ROC date & MOF object normalization
+  assert.equal(toIsoDate("115/12/17", "").slice(0, 10), "2026-12-17");
+  assert.equal(toIsoDate({ year: 115, month: 12, date: 17 }, "").slice(0, 10), "2026-12-17");
 });
