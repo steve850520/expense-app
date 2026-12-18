@@ -425,7 +425,19 @@ button.small { padding: 6px 11px; font-size: 13px; border-radius: 9px; }
 .periodBar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 .periodSelects { display: flex; gap: 6px; }
 .periodSelects select { width: auto; padding: 6px 10px; font-size: 14px; font-weight: 650; }
-.selectAllBar { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.selectAllBar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.selectAllLabel { font-weight: 700; }
+.selectQuickBtns { display: flex; gap: 6px; align-items: center; }
+.batchChecks { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding-top: 18px; }
+@media (max-width: 520px) { .batchChecks { padding-top: 4px; } }
 
 .monthChart { display: grid; grid-template-columns: repeat(12, 1fr); gap: 3px; align-items: end; margin: 12px 0 4px; }
 .monthBar {
@@ -483,10 +495,16 @@ ul.plain li:last-child { border-bottom: 0; }
   padding: 2px 14px;
   box-shadow: var(--shadow);
 }
-.txRow { display: flex; gap: 10px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.txRow { display: flex; gap: 10px; align-items: center; padding: 11px 0; border-bottom: 1px solid var(--line); transition: background 0.12s ease; }
 .txRow:last-child { border-bottom: 0; }
-.txCheck { display: none; width: 20px; height: 20px; flex: 0 0 auto; margin: 0; }
-.batch-mode .txCheck { display: block; }
+.txRow:has(.txCheck:checked) {
+  background: var(--primary-soft);
+  margin: 0 -8px;
+  padding-left: 8px;
+  padding-right: 8px;
+  border-radius: 12px;
+}
+.txCheck { display: block; width: 21px; height: 21px; flex: 0 0 auto; margin: 0; cursor: pointer; }
 .txMain { flex: 1; min-width: 0; }
 .txTop { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .txTitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -506,7 +524,6 @@ ul.plain li:last-child { border-bottom: 0; }
   font-weight: 650;
 }
 .txActions { display: flex; gap: 4px; flex: 0 0 auto; }
-.batch-mode .txActions { display: none; }
 
 /* 批次浮動列 */
 .batchBar {
@@ -518,7 +535,9 @@ ul.plain li:last-child { border-bottom: 0; }
   border-radius: var(--radius);
   padding: 14px;
   margin: 14px 0;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.22);
+  max-height: 62vh;
+  overflow-y: auto;
 }
 @media (min-width: 720px) { .batchBar { bottom: 16px; } }
 .batchHead { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 14px; }

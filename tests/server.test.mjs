@@ -278,4 +278,33 @@ test("same-batch merge deduplicates writes, cross-run einvoice merges with card,
   assert.equal(bDel.count, 2);
   const afterDelList = post({ action: "list", month: "2026-12" }).transactions;
   assert.equal(afterDelList.some((t) => t.id === "b-1" || t.id === "b-2"), false);
+
+  // 5) Bank login alerts and amountless Gmail notices are recorded in raw_events as ignored
+  // and NEVER added to transactions or review_queue; real transfer emails ARE added cleanly.
+  const txCountBeforeMail = sheets.transactions.getLastRow();
+  const mailRes = context.ingest_([
+    {
+      source: "gmail",
+      externalId: "gmail:login-1",
+      title: "【台新銀行】行動銀行登入通知",
+      text: "您於 12/18 登入行動銀行，防詐騙提醒：切勿依他人指示轉帳或扣款。",
+    },
+    {
+      source: "gmail",
+      externalId: "gmail:notice-2",
+      title: "銀行服務條款更新通知",
+      text: "本行將於下月更新轉帳與刷卡約定條款。",
+    },
+    {
+      source: "gmail",
+      externalId: "gmail:transfer-3",
+      title: "臺幣轉帳交易通知",
+      text: "您已完成轉帳成功，轉入帳號：***9876，轉帳金額：新臺幣 1,800 元。",
+    },
+  ]);
+  assert.equal(mailRes[0].action, "ignored");
+  assert.equal(mailRes[1].action, "ignored");
+  assert.equal(mailRes[2].action, "created");
+  assert.equal(mailRes[2].amount, 1800);
+  assert.equal(sheets.transactions.getLastRow(), txCountBeforeMail + 1, "only real transfer should be written to transactions");
 });

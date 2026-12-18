@@ -132,3 +132,69 @@ test("amount ignores balance, invoice tax id is not an amount, Taipei day", asyn
   assert.equal(toIsoDate("115/12/17", "").slice(0, 10), "2026-12-17");
   assert.equal(toIsoDate({ year: 115, month: 12, date: 17 }, "").slice(0, 10), "2026-12-17");
 });
+
+test("bank login alerts are ignored even with anti-fraud transfer text, while real transfers parse cleanly", () => {
+  const login1 = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "【國泰世華】CUBE App 登入通知",
+    text: "親愛的客戶您好，您於 2026/12/18 14:20 登入行動銀行（登入IP: 1.2.3.4）。防詐騙提醒：切勿聽信不明指示操作ATM、轉帳或付款，每日轉帳限額 50,000 元。",
+  });
+  assert.equal(login1.kind, "ignore");
+  assert.equal(login1.countsAsExpense, false);
+
+  const login2 = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "網路銀行登入成功提醒",
+    text: "您已於新裝置登入網路銀行，若非本人扣款或轉帳設定請聯繫客服。",
+  });
+  assert.equal(login2.kind, "ignore");
+
+  const realTransfer = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "【玉山銀行】臺幣轉帳交易結果通知",
+    text: "您於 2026/12/18 透過行動銀行轉帳成功，轉出帳號：***1111，轉入帳號：***2222，轉帳金額：新臺幣 2,500 元，手續費：0 元，可用餘額：38,000 元。",
+  });
+  assert.equal(realTransfer.kind, "transfer");
+  assert.equal(realTransfer.amount, 2500);
+  assert.equal(realTransfer.paymentMethod, "bank_transfer");
+  assert.match(realTransfer.merchant, /轉帳/);
+  assert.equal(realTransfer.countsAsExpense, false);
+  assert.equal(realTransfer.needsReview, false);
+});
+
+test("Shopee and e-commerce emails pick final paid total instead of initial/item prices", () => {
+  const shopee1 = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "蝦皮購物 - 訂單付款確認通知",
+    text: "訂單編號 261218XYZ 商品：無線藍牙耳機 原價 NT$1,290 NT$699 x 1 商品總金額：NT$699 運費總金額：NT$45 運費折抵：-NT$45 賣場優惠券：-NT$50 蝦幣折抵：-NT$19 總付款金額：NT$630",
+  });
+  assert.equal(shopee1.amount, 630);
+  assert.equal(shopee1.merchant, "蝦皮購物");
+  assert.equal(shopee1.countsAsExpense, true);
+
+  const shopee2 = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "蝦皮購物訂單成立",
+    text: "商品金額：$500 運費：$60 優惠券折抵：-$100 訂單總金額：$460",
+  });
+  assert.equal(shopee2.amount, 460);
+
+  const shopee3 = parseEvent({
+    source: "notification",
+    receivedAt: at,
+    text: "蝦皮購物：商品小計 $890，蝦幣折抵 -$50，實付 $840",
+  });
+  assert.equal(shopee3.amount, 840);
+
+  const shopeeCrossedOut = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    text: "蝦皮購物 保溫瓶 原價 $990 $599 優惠 -$50 $549",
+  });
+  assert.equal(shopeeCrossedOut.amount, 549);
+});

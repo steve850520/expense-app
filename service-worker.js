@@ -1,4 +1,4 @@
-const CACHE = "expense-shell-v9";
+const CACHE = "expense-shell-v10";
 const SHELL = [
   "./",
   "index.html",

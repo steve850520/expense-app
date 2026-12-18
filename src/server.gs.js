@@ -422,6 +422,8 @@ function resolveReviewQueue_(txIds, nowIso) {
   if (dirty) range.setValues(values);
 }
 
+var NON_LEDGER_KINDS_ = { ignore: true, otp: true, failed: true, hold: true };
+
 function ingest_(inputs) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -429,7 +431,7 @@ function ingest_(inputs) {
     ensureRawSeenCache_();
     var customRules = readCustomRules_();
     var now = new Date().toISOString();
-    var fresh = [], rawRows = [];
+    var fresh = [], rawRows = [], skippedResults = [];
     (inputs || []).forEach(function (input) {
       if (!input) return;
       // Shortcut resends carry no id: fall back to a content hash so the
@@ -439,14 +441,28 @@ function ingest_(inputs) {
       }
       if (input.externalId && rawSeen_(input.externalId)) return;
       if (input.externalId) rawSeenCache_[String(input.externalId)] = true;
+
+      var ruled = applyCustomRulesToInput_(input, customRules);
+      var precheck = parseEvent(ruled);
+      // Drop login alerts, OTPs, failed/preauth holds, ads, and amountless Gmail notices
+      // so they are remembered in raw_events (never re-scanned) without polluting transactions.
+      var isNonTxMail = NON_LEDGER_KINDS_[precheck.kind]
+        || (ruled.source === "gmail" && !precheck.amount && !precheck.invoiceNo);
+
       rawRows.push([
         Utilities.getUuid(), now, input.source || "",
-        input.externalId || "", safeCell_(String(input.text || input.body || "").slice(0, 2000)), "received",
+        input.externalId || "", safeCell_(String(input.text || input.body || "").slice(0, 2000)),
+        isNonTxMail ? "ignored:" + precheck.kind : "received",
       ]);
-      fresh.push(applyCustomRulesToInput_(input, customRules));
+
+      if (isNonTxMail) {
+        skippedResults.push({ action: "ignored", kind: precheck.kind, merchant: precheck.merchant || "" });
+        return;
+      }
+      fresh.push(ruled);
     });
     if (rawRows.length) appendRows_("raw_events", rawRows);
-    if (!fresh.length) return [];
+    if (!fresh.length) return skippedResults;
 
     var existing = readTransactions_();
     var existingById = {};
@@ -504,7 +520,7 @@ function ingest_(inputs) {
     if (reviewRows.length) appendRows_("review_queue", reviewRows);
     if (resolvedIds.length) resolveReviewQueue_(resolvedIds, now);
 
-    return result.results.map(function (r) {
+    return skippedResults.concat(result.results.map(function (r) {
       var t = r.transaction;
       return {
         action: r.action, id: t.id, amount: t.amount, merchant: t.merchant,
@@ -513,7 +529,7 @@ function ingest_(inputs) {
         subCategory: t.subCategory,
         type: t.txType,
       };
-    });
+    }));
   } finally {
     lock.releaseLock();
   }
@@ -546,7 +562,7 @@ function extractInvoiceRowsFromAttachment_(att) {
 // Scan recent Gmail for bank/payment mail and Ministry of Finance invoice
 // digests ("寄送消費資訊" CSV/TXT/ZIP attachments). Read-only on mail.
 function scanGmail_(days) {
-  var query = "newer_than:" + (days || 3) + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付)";
+  var query = "newer_than:" + (days || 3) + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 轉帳 OR 匯款 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付) -subject:(\"登入通知\" OR \"登入提醒\" OR \"登入成功\" OR \"驗證碼\" OR \"維護公告\" OR \"電子對帳單\")";
   var threads = GmailApp.search(query, 0, 50);
   var inputs = [];
   threads.forEach(function (thread) {

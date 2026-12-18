@@ -73,7 +73,7 @@
     <section class="card accentCard" id="reviewCard" hidden>
       <div class="cardHead">
         <h2>待確認紀錄</h2>
-        <span class="muted">核對後入帳</span>
+        <button type="button" id="clearJunkReviewBtn" class="small danger" hidden>清除缺金額通知</button>
       </div>
       <ul id="reviewList" class="plain"></ul>
     </section>
@@ -188,7 +188,6 @@
     <section class="card compactCard">
       <div class="listToolbar">
         <input id="qKeyword" type="search" placeholder="搜尋商家、品名、備註…">
-        <button id="batchToggleBtn" type="button" class="small ghost">批次</button>
       </div>
       <div class="periodBar">
         <div class="periodSelects">
@@ -221,8 +220,12 @@
         </div>
       </details>
 
-      <div id="selectAllWrap" class="selectAllBar" hidden>
-        <label class="inline"><input id="selectAllTx" type="checkbox"> 全選目前列表</label>
+      <div id="selectAllWrap" class="selectAllBar">
+        <label class="inline selectAllLabel"><input id="selectAllTx" type="checkbox"><span id="selectAllText">一鍵全選目前明細</span></label>
+        <div class="selectQuickBtns">
+          <button id="invertSelectBtn" type="button" class="small ghost">反選</button>
+          <button id="clearSelectTopBtn" type="button" class="small ghost" hidden>取消勾選</button>
+        </div>
       </div>
     </section>
 
@@ -231,17 +234,45 @@
     <div id="batchBar" class="batchBar" hidden>
       <div class="batchHead">
         <strong id="batchCount">已勾選 0 筆</strong>
-        <button id="batchClearBtn" type="button" class="small ghost">取消</button>
+        <button id="batchClearBtn" type="button" class="small ghost">取消勾選</button>
       </div>
       <div class="grid2">
-        <select id="batchCategory" aria-label="批次改分類"><option value="">不改分類</option></select>
-        <select id="batchPayment" aria-label="批次改支付方式"><option value="">不改支付</option></select>
+        <select id="batchCategory" aria-label="批次改分類"><option value="">改分類（不更改）</option></select>
+        <select id="batchPayment" aria-label="批次改支付方式"><option value="">改支付方式（不更改）</option></select>
+        <select id="batchCard" aria-label="批次改信用卡"><option value="">改信用卡（不更改）</option></select>
         <input id="batchProject" type="text" placeholder="改專案標籤（留空不改）" list="projectNames">
-        <label class="inline"><input id="batchClearProject" type="checkbox"> 清除專案</label>
       </div>
+      <details id="batchMoreDrawer" class="innerDrawer">
+        <summary>更多條件（類型・日期・商家名稱・固定支出・備註）</summary>
+        <div class="grid2 drawerGrid">
+          <label>改類型
+            <select id="batchType">
+              <option value="">不更改類型</option>
+              <option value="expense">支出</option>
+              <option value="income">收入</option>
+              <option value="refund">退款／回饋（沖銷支出）</option>
+              <option value="fund">資金流動（不計消費）</option>
+            </select>
+          </label>
+          <label>改日期<input id="batchDate" type="date"></label>
+          <label>改商家／名稱<input id="batchMerchant" type="text" placeholder="留空不更改"></label>
+          <label>固定支出標記
+            <select id="batchFixed">
+              <option value="">不更改</option>
+              <option value="true">設為固定支出</option>
+              <option value="false">取消固定支出</option>
+            </select>
+          </label>
+          <label>改備註<input id="batchNote" type="text" placeholder="留空不更改"></label>
+          <div class="batchChecks">
+            <label class="inline"><input id="batchClearProject" type="checkbox"> 清除專案</label>
+            <label class="inline"><input id="batchClearNote" type="checkbox"> 清除備註</label>
+          </div>
+        </div>
+      </details>
       <div class="row">
-        <button id="batchApplyBtn" type="button">套用變更</button>
-        <button id="batchDeleteBtn" type="button" class="danger">刪除勾選</button>
+        <button id="batchApplyBtn" type="button">套用到勾選項目</button>
+        <button id="batchDeleteBtn" type="button" class="danger">刪除勾選項目</button>
       </div>
       <p class="muted smallText" id="batchStatus" role="status"></p>
     </div>

@@ -65,18 +65,35 @@ function detectPaymentMethod(text) {
   return "unknown";
 }
 
-function detectKind(text) {
+const LOGIN_NOTICE_TITLE_RE = /登入\s*(?:通知|提醒|成功|訊息|異常|紀錄|警示|資訊)|(?:網路銀行|行動銀行|網銀|行動網銀|APP)\s*登入|登入\s*(?:網路銀行|行動銀行|網銀|APP)|新裝置|裝置綁定|綁定(?:成功|通知|裝置)|解除綁定|雙重驗證|安全驗證|密碼(?:變更|修改|重設|設定|到期)|(?:基本|個人|聯絡)資料變更|約定(?:轉帳)?帳號(?:設定|新增)|開卡(?:成功|通知)|系統維護|例行維護|服務暫停|防詐騙|反詐騙|詐騙提醒|電子(?:對)?帳單|綜合對帳單|月結單|權益(?:通知|變更)/i;
+
+const LOGIN_NOTICE_BODY_RE = /登入(?:時間|日期|IP|位置|裝置|成功|通知|提醒)|裝置綁定(?:成功|通知)|變更密碼成功|修改密碼成功|電子對帳單已寄送|綜合對帳單/i;
+
+const REAL_TX_SIGNAL_RE = /(?:消費|交易|刷卡|扣款|付款|轉帳|轉出|匯款|匯入|入帳|提款|儲值|實付|總付款|訂單總)金額[:：]?\s*(?:NT\$|TWD|新[台臺]幣|\$)?\s*[0-9]|(?:消費|刷卡|扣款|付款|轉帳|匯款)成功|特約商店[:：]|轉入帳號[:：]?\s*[*0-9]|卡號末[四4]碼[:：]?\s*[0-9]{4}/i;
+
+function detectKind(text, title) {
+  const subj = normalizeText(title || "");
   const t = normalizeText(text);
-  if (/驗證碼|\botp\b|一次性密碼/i.test(t)) return "otp";
-  if (/授權失敗|交易失敗|扣款失敗|餘額不足|付款失敗/.test(t)) return "failed";
-  if (/預授權|授權保留|\bhold\b/i.test(t)) return "hold";
-  if (/最高回饋|可用額度|優惠活動|廣告/.test(t) && !/消費|扣款成功|付款成功/.test(t)) return "ignore";
-  if (/\batm\b|提款|提領/i.test(t) && !/消費|刷卡|付款給|購物/.test(t)) return "atm_withdrawal";
-  if (/信用卡.*(繳款|還款|扣繳)|繳卡費|卡費.*扣款|自動扣繳.*信用卡/.test(t)) return "card_payment";
-  if (/儲值|加值/.test(t) && !/消費|付款給|購物/.test(t)) return "topup";
-  if (/退款|退貨|刷退|\brefund\b/i.test(t)) return "refund";
-  if (/轉帳|匯款/.test(t) && !/付款給|繳費|購物|消費/.test(t)) return "transfer";
-  if (/薪資|薪水|入帳|匯入|利息/.test(t) && !/消費|扣款|付款/.test(t)) return "income";
+  const combined = subj ? `${subj} ${t}` : t;
+
+  if (/驗證碼|\botp\b|一次性密碼|動態密碼/i.test(combined)) return "otp";
+  // Subject explicitly announces login / binding / password / statement / maintenance -> ignore
+  // unless subject itself also names a real transaction (轉帳/消費/扣款/刷卡/付款/入帳/發票).
+  if (subj && LOGIN_NOTICE_TITLE_RE.test(subj) && !/消費|刷卡|扣款|付款|轉帳|匯款|入帳|提款|發票/.test(subj)) {
+    return "ignore";
+  }
+  if ((LOGIN_NOTICE_TITLE_RE.test(combined) || LOGIN_NOTICE_BODY_RE.test(combined)) && !REAL_TX_SIGNAL_RE.test(combined)) {
+    return "ignore";
+  }
+  if (/授權失敗|交易失敗|扣款失敗|轉帳失敗|餘額不足|付款失敗/.test(combined)) return "failed";
+  if (/預授權|授權保留|\bhold\b/i.test(combined)) return "hold";
+  if (/最高回饋|可用額度|優惠活動|廣告|行銷活動|立即登錄|抽獎/.test(combined) && !/消費金額|扣款成功|付款成功|轉帳成功/.test(combined)) return "ignore";
+  if (/\batm\b|提款|提領/i.test(combined) && !/消費|刷卡|付款給|購物/.test(combined)) return "atm_withdrawal";
+  if (/信用卡.*(繳款|還款|扣繳)|繳卡費|卡費.*扣款|自動扣繳.*信用卡/.test(combined)) return "card_payment";
+  if (/儲值|加值/.test(combined) && !/消費|付款給|購物/.test(combined)) return "topup";
+  if (/退款|退貨|刷退|\brefund\b/i.test(combined)) return "refund";
+  if (/轉帳|匯款|轉出帳號|轉入帳號/.test(combined) && !/付款給|繳費|購物|消費|蝦皮|momo|pchome/i.test(combined)) return "transfer";
+  if (/薪資|薪水|入帳|匯入|利息|配息|股息/.test(combined) && !/消費|扣款|付款|轉出/.test(combined)) return "income";
   return "expense";
 }
 
@@ -84,22 +101,59 @@ function countsAsExpense(kind) {
   return kind === "expense" || kind === "refund";
 }
 
-const AMOUNT_PATTERNS = [
-  /(?:消費金額|交易金額|扣款金額|付款金額|金額|總計|合計|應付|實付)[:：]?\s*(?:NT\$|TWD|\$)?\s*([0-9]+(?:\.[0-9]+)?)/gi,
-  /(?:NT\$|TWD|新台幣|\$)\s*([0-9]+(?:\.[0-9]+)?)/gi,
-  /([0-9]+(?:\.[0-9]+)?)\s*元/gi,
-];
+// Tier 1: Explicit final checkout / settled payment labels (highest priority;
+// if an email lists subtotals then final total, take the LAST valid match).
+const FINAL_AMOUNT_RE = /(?:總付款金額|實際付款金額|實付總金額|實付總額|實付金額|付款總金額|付款總額|訂單總金額|訂單總計|訂單總額|應付總金額|應付總額|應付金額|結帳總金額|結帳總額|結帳金額|刷卡金額|扣款金額|消費金額|交易金額|轉帳金額|轉出金額|匯款金額|匯入金額|入帳金額|提款金額|扣繳金額)[:：]?\s*(?:NT\$|TWD|新[台臺]幣|\$)?\s*([0-9]+(?:\.[0-9]+)?)/gi;
+
+// Tier 2: Secondary total labels ("實付", "應付", "訂單金額", "付款金額", "總計", "總額", "合計"),
+// guarded so "商品總計" / "運費總額" / "優惠合計" / "最低應繳" are excluded.
+const TOTAL_AMOUNT_RE = /(?:付款金額|訂單金額|實付|應付|總計|總額|合計)[:：]?\s*(?:NT\$|TWD|新[台臺]幣|\$)?\s*([0-9]+(?:\.[0-9]+)?)/gi;
+
+// Tier 3: Generic "金額" label, guarded so "商品金額" / "商品總金額" / "運費金額" / "折抵金額" are excluded.
+const GENERIC_LABEL_AMOUNT_RE = /金額[:：]?\s*(?:NT\$|TWD|新[台臺]幣|\$)?\s*([0-9]+(?:\.[0-9]+)?)/gi;
+
+// Tier 4: Bare currency ("NT$356", "新臺幣 356", "$356") or "356 元".
+const CURRENCY_AMOUNT_RE = /(?:NT\$|TWD|新[台臺]幣|\$)\s*([0-9]+(?:\.[0-9]+)?)/gi;
+const YUAN_AMOUNT_RE = /([0-9]+(?:\.[0-9]+)?)\s*元/gi;
+
+const NON_FINAL_PREFIX_RE = /(?:商品(?:總)?|運費(?:總)?|原價|定價|市價|售價|單價|小計|折扣|折抵|優惠(?:券)?|現折|省下?|回饋|蝦幣|點數|手續費|餘額|額度|上限|可用|最低(?:應繳)?|滿)\s*[:：]?\s*$/;
+const DISCOUNT_SIGN_RE = /[-－−~～]\s*$/;
+const ECOMMERCE_CONTEXT_RE = /蝦皮|shopee|momo|pchome|訂單|購物車|結帳|原價|優惠券|蝦幣|運費/i;
+
+function pickValidMatches_(t, regex, checkPrefix) {
+  const valid = [];
+  for (const m of t.matchAll(regex)) {
+    const before = t.slice(Math.max(0, m.index - 12), m.index);
+    if (DISCOUNT_SIGN_RE.test(before)) continue;
+    if (checkPrefix && NON_FINAL_PREFIX_RE.test(before)) continue;
+    const amount = Math.round(Number(m[1]));
+    if (Number.isFinite(amount) && amount > 0) valid.push(amount);
+  }
+  return valid;
+}
 
 function parseAmount(text) {
   const t = normalizeText(text).replace(/,/g, "");
-  for (const pattern of AMOUNT_PATTERNS) {
-    // Skip balance/limit figures ("餘額 NT$20,000") when hunting for the amount.
-    const m = [...t.matchAll(pattern)]
-      .find((x) => !/(餘額|額度|上限|可用)\s*$/.test(t.slice(Math.max(0, x.index - 8), x.index)));
-    if (m) {
-      const amount = Math.round(Number(m[1]));
-      if (Number.isFinite(amount) && amount > 0) return amount;
-    }
+
+  // 1. Explicit final total / transaction amount labels (last match wins for bottom checkout totals).
+  const tier1 = pickValidMatches_(t, FINAL_AMOUNT_RE, false);
+  if (tier1.length) return tier1[tier1.length - 1];
+
+  // 2. Secondary total labels not preceded by 商品/運費/折抵/餘額/最低.
+  const tier2 = pickValidMatches_(t, TOTAL_AMOUNT_RE, true);
+  if (tier2.length) return tier2[tier2.length - 1];
+
+  // 3. Generic "金額" not preceded by 商品/運費/折抵/餘額.
+  const tier3 = pickValidMatches_(t, GENERIC_LABEL_AMOUNT_RE, true);
+  if (tier3.length) return tier3[tier3.length - 1];
+
+  // 4. Bare NT$/$ or 元 amounts (skipping 原價/單價/運費/折抵/-$50/餘額).
+  // In e-commerce receipts (e.g. Shopee crossed-out price "$599 $399 ... $350"),
+  // final paid total sits at the end; in standard bank SMS, tx amount sits first.
+  const isEcom = ECOMMERCE_CONTEXT_RE.test(t);
+  for (const re of [CURRENCY_AMOUNT_RE, YUAN_AMOUNT_RE]) {
+    const matches = pickValidMatches_(t, re, true);
+    if (matches.length) return isEcom ? matches[matches.length - 1] : matches[0];
   }
   return null;
 }
@@ -117,19 +171,38 @@ function parseCardLast4(text) {
 
 function parseMerchant(text) {
   const t = normalizeText(text);
-  const patterns = [
-    /(?:特約商店|商店名稱|商家|店家|收款方|付款給)[:：]\s*([^,，。;；|]+)/,
+  const explicitPatterns = [
+    /(?:特約商店|商店名稱|商家|店家|收款方|受款人|收款人|付款給)[:：]\s*([^,，。;；|]+)/,
     /(?:於|在)\s*([^,，。;；|]{2,30}?)\s*(?:消費|刷卡|付款|購物)/,
-    /(?:消費|刷卡)[:：]?\s*([^,，。;；|]{2,30}?)(?:\s*(?:NT\$|\$|[0-9,]+\s*元))/i,
-    /^([^,，。;；|]{2,30}?)\s*(?:消費|扣款|付款)/,
   ];
-  for (const pattern of patterns) {
+  for (const pattern of explicitPatterns) {
     const m = t.match(pattern);
     if (m) {
       const merchant = m[1].replace(/(信用卡|金融卡|line\s*pay|街口支付|全支付).*$/i, "").trim();
-      if (merchant && !/^(您|你|本行|銀行|通知)$/.test(merchant)) return merchant;
+      if (merchant && !/^(您|你|本行|銀行|通知|網路銀行|行動銀行)$/.test(merchant)) return merchant;
     }
   }
+  if (/蝦皮購物|蝦皮店到店|\bshopee\b/i.test(t)) return "蝦皮購物";
+  if (/momo\s*購物/i.test(t)) return "momo購物網";
+  if (/pchome/i.test(t)) return "PChome";
+  if (/uber\s*eats/i.test(t)) return "Uber Eats";
+  if (/foodpanda/i.test(t)) return "foodpanda";
+  const fallbackPatterns = [
+    /(?:消費|刷卡)[:：]?\s*([^,，。;；|]{2,30}?)(?:\s*(?:NT\$|\$|[0-9,]+\s*元))/i,
+    /^([^,，。;；|]{2,30}?)\s*(?:消費|扣款|付款)/,
+  ];
+  for (const pattern of fallbackPatterns) {
+    const m = t.match(pattern);
+    if (m) {
+      const merchant = m[1]
+        .replace(/(信用卡|金融卡|line\s*pay|街口支付|全支付).*$/i, "")
+        .replace(/\s*[-－—]\s*訂單.*$/, "")
+        .trim();
+      if (merchant && !/^(您|你|本行|銀行|通知|網路銀行|行動銀行)$/.test(merchant)) return merchant;
+    }
+  }
+  const acct = t.match(/轉入(?:銀行|帳號)[:：]?\s*([*0-9\-]{4,20})/);
+  if (acct) return `轉帳（${acct[1]}）`;
   return "";
 }
 
@@ -172,7 +245,7 @@ function toIsoDate(value, fallback) {
 function parseEvent(input) {
   const source = input.source || "notification";
   const text = normalizeText([input.title, input.text, input.body].filter(Boolean).join(" "));
-  const kind = input.kind || detectKind(text);
+  const kind = input.kind || detectKind([input.text, input.body].filter(Boolean).join(" "), input.title);
   let paymentMethod = input.paymentMethod || detectPaymentMethod(text);
   // A carrier invoice with no other payment signal is most often cash in
   // Taiwan, but keep confidence lower so it can be reviewed.
@@ -182,7 +255,8 @@ function parseEvent(input) {
     paymentInferred = true;
   }
   const amount = input.amount != null ? Math.round(Number(input.amount)) : parseAmount(text);
-  const merchant = input.merchant || parseMerchant(text);
+  let merchant = input.merchant || parseMerchant(text);
+  if (!merchant && kind === "transfer" && amount) merchant = "銀行轉帳";
   const items = Array.isArray(input.items) ? input.items.filter(Boolean) : [];
   const occurredAt = toIsoDate(input.occurredAt || input.date, input.receivedAt || new Date().toISOString());
   let confidence = 0.35;
@@ -1355,6 +1429,8 @@ function resolveReviewQueue_(txIds, nowIso) {
   if (dirty) range.setValues(values);
 }
 
+var NON_LEDGER_KINDS_ = { ignore: true, otp: true, failed: true, hold: true };
+
 function ingest_(inputs) {
   var lock = LockService.getScriptLock();
   lock.waitLock(20000);
@@ -1362,7 +1438,7 @@ function ingest_(inputs) {
     ensureRawSeenCache_();
     var customRules = readCustomRules_();
     var now = new Date().toISOString();
-    var fresh = [], rawRows = [];
+    var fresh = [], rawRows = [], skippedResults = [];
     (inputs || []).forEach(function (input) {
       if (!input) return;
       // Shortcut resends carry no id: fall back to a content hash so the
@@ -1372,14 +1448,28 @@ function ingest_(inputs) {
       }
       if (input.externalId && rawSeen_(input.externalId)) return;
       if (input.externalId) rawSeenCache_[String(input.externalId)] = true;
+
+      var ruled = applyCustomRulesToInput_(input, customRules);
+      var precheck = parseEvent(ruled);
+      // Drop login alerts, OTPs, failed/preauth holds, ads, and amountless Gmail notices
+      // so they are remembered in raw_events (never re-scanned) without polluting transactions.
+      var isNonTxMail = NON_LEDGER_KINDS_[precheck.kind]
+        || (ruled.source === "gmail" && !precheck.amount && !precheck.invoiceNo);
+
       rawRows.push([
         Utilities.getUuid(), now, input.source || "",
-        input.externalId || "", safeCell_(String(input.text || input.body || "").slice(0, 2000)), "received",
+        input.externalId || "", safeCell_(String(input.text || input.body || "").slice(0, 2000)),
+        isNonTxMail ? "ignored:" + precheck.kind : "received",
       ]);
-      fresh.push(applyCustomRulesToInput_(input, customRules));
+
+      if (isNonTxMail) {
+        skippedResults.push({ action: "ignored", kind: precheck.kind, merchant: precheck.merchant || "" });
+        return;
+      }
+      fresh.push(ruled);
     });
     if (rawRows.length) appendRows_("raw_events", rawRows);
-    if (!fresh.length) return [];
+    if (!fresh.length) return skippedResults;
 
     var existing = readTransactions_();
     var existingById = {};
@@ -1437,7 +1527,7 @@ function ingest_(inputs) {
     if (reviewRows.length) appendRows_("review_queue", reviewRows);
     if (resolvedIds.length) resolveReviewQueue_(resolvedIds, now);
 
-    return result.results.map(function (r) {
+    return skippedResults.concat(result.results.map(function (r) {
       var t = r.transaction;
       return {
         action: r.action, id: t.id, amount: t.amount, merchant: t.merchant,
@@ -1446,7 +1536,7 @@ function ingest_(inputs) {
         subCategory: t.subCategory,
         type: t.txType,
       };
-    });
+    }));
   } finally {
     lock.releaseLock();
   }
@@ -1479,7 +1569,7 @@ function extractInvoiceRowsFromAttachment_(att) {
 // Scan recent Gmail for bank/payment mail and Ministry of Finance invoice
 // digests ("寄送消費資訊" CSV/TXT/ZIP attachments). Read-only on mail.
 function scanGmail_(days) {
-  var query = "newer_than:" + (days || 3) + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付)";
+  var query = "newer_than:" + (days || 3) + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 轉帳 OR 匯款 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付) -subject:(\"登入通知\" OR \"登入提醒\" OR \"登入成功\" OR \"驗證碼\" OR \"維護公告\" OR \"電子對帳單\")";
   var threads = GmailApp.search(query, 0, 50);
   var inputs = [];
   threads.forEach(function (thread) {
