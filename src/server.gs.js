@@ -27,10 +27,11 @@ function json_(obj) {
 }
 
 function tokenOk_(provided) {
-  var expected = prop_("API_TOKEN");
-  if (!expected || !provided || provided.length !== expected.length) return false;
+  var expected = String(prop_("API_TOKEN") || "").trim();
+  var actual = String(provided == null ? "" : provided).trim();
+  if (!expected || !actual || actual.length !== expected.length) return false;
   var diff = 0;
-  for (var i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ provided.charCodeAt(i);
+  for (var i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ actual.charCodeAt(i);
   return diff === 0;
 }
 
@@ -939,17 +940,34 @@ function saveSettings_(settings) {
 }
 
 function doGet(e) {
-  return json_({ ok: true, service: "expense-app", status: "up" });
+  if (e && e.parameter && e.parameter.action) return doPost(e);
+  return json_({ ok: true, service: "expense-app", status: "up", version: 6 });
 }
 
 function doPost(e) {
+  var queryParam = (e && e.parameter) ? e.parameter : {};
   var body = {};
-  try { body = JSON.parse((e && e.postData && e.postData.contents) || "{}"); } catch (err) { body = {}; }
-  if (!tokenOk_(body.token)) return json_({ ok: false, error: "unauthorized" });
+  try {
+    var parsedBody = JSON.parse((e && e.postData && e.postData.contents) || "{}");
+    body = Array.isArray(parsedBody) ? { action: "ingestBatch", inputs: parsedBody } : (parsedBody || {});
+  } catch (err) { body = {}; }
+
+  var queryToken = queryParam.token || queryParam.api_token || queryParam.key || "";
+  var bodyToken = body.token || body.api_token || "";
+  var providedToken = bodyToken || queryToken;
+  if (!tokenOk_(providedToken)) {
+    return json_({
+      ok: false,
+      error: "unauthorized",
+      hasQueryToken: !!queryToken,
+      hasBodyToken: !!bodyToken,
+    });
+  }
   if (body.timestamp && Math.abs(Date.now() - Number(body.timestamp)) > 5 * 60 * 1000) {
     return json_({ ok: false, error: "stale request" });
   }
-  var action = body.action || "ingest";
+  var action = body.action || queryParam.action || (Array.isArray(body.inputs) ? "ingestBatch" : "ingest");
+  var reqMember = body.member || body.user || queryParam.member || queryParam.user || "";
   try {
     if (action === "list") {
       var all = readTransactions_();
@@ -996,26 +1014,31 @@ function doPost(e) {
       return json_(saveSettings_(body.settings !== undefined ? body.settings : body.value));
     }
     if (action === "ingest") {
-      // iOS Shortcut / SMS automation / share sheet sends notification text here.
+      // iOS Shortcut / SMS automation / share sheet / MUSE webhook sends notification or invoice here.
       var input = {
-        source: body.source || "notification",
+        source: body.source || queryParam.source || "notification",
         text: body.text || "", title: body.title || "",
-        member: body.member || body.user || "",
+        merchant: body.merchant || "",
+        amount: body.amount != null ? body.amount : undefined,
+        invoiceNo: body.invoiceNo || body.invoice_no || "",
+        items: body.items,
+        member: reqMember,
         receivedAt: new Date().toISOString(),
-        occurredAt: body.occurredAt || new Date().toISOString(),
+        occurredAt: body.occurredAt || body.date || new Date().toISOString(),
         externalId: body.externalId || body.idempotencyKey || body.nonce || "",
       };
       return json_({ ok: true, results: ingest_([input]) });
     }
     if (action === "ingestBatch") {
-      // Family member's standalone Gmail sync helper pushes multiple parsed/raw items at once.
-      var batchMember = body.member || body.user || "";
-      var batchInputs = (Array.isArray(body.inputs) ? body.inputs : []).map(function (item) {
+      // Family member's standalone Gmail sync helper or MUSE pushes multiple parsed/raw items at once.
+      var batchMember = reqMember;
+      var rawBatch = Array.isArray(body.inputs) ? body.inputs : (Array.isArray(body.transactions) ? body.transactions : []);
+      var batchInputs = rawBatch.map(function (item) {
         if (!item) return null;
         var copy = {};
         Object.keys(item).forEach(function (k) { copy[k] = item[k]; });
         if (!copy.member && batchMember) copy.member = batchMember;
-        if (!copy.source) copy.source = body.source || "gmail";
+        if (!copy.source) copy.source = body.source || queryParam.source || "gmail";
         return copy;
       }).filter(Boolean);
       return json_({ ok: true, results: batchInputs.length ? ingest_(batchInputs) : [] });
@@ -1023,7 +1046,9 @@ function doPost(e) {
     if (action === "manual") {
       // Structured form payload, same contract as upsert.
       if (body.transaction || body.tx) {
-        var manualUpsert = upsertTransaction_(body.transaction || body.tx);
+        var txPayload = body.transaction || body.tx;
+        if (!txPayload.member && reqMember) txPayload.member = reqMember;
+        var manualUpsert = upsertTransaction_(txPayload);
         if (!manualUpsert.ok) return json_(manualUpsert);
         return json_({
           ok: true, transaction: manualUpsert.transaction, created: manualUpsert.created,
@@ -1036,7 +1061,7 @@ function doPost(e) {
       });
       var manual = {
         source: "manual", text: body.text || "",
-        member: body.member || body.user || "",
+        member: reqMember,
         receivedAt: new Date().toISOString(),
         occurredAt: body.occurredAt || new Date().toISOString(),
       };

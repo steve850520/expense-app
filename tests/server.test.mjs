@@ -382,4 +382,28 @@ test("same-batch merge deduplicates writes, cross-run einvoice merges with card,
   assert.equal(batchIngest.ok, true);
   assert.equal(batchIngest.results[0].member, "m-wife");
   assert.equal(batchIngest.results[0].amount, 320);
+
+  // 8) Query-parameter token (?token=...) & MUSE unauthorized diagnostic flags (hasQueryToken / hasBodyToken)
+  const queryAuthOk = JSON.parse(context.doPost({
+    parameter: { token: " secret\n", member: "老婆" },
+    postData: {
+      contents: JSON.stringify({
+        inputs: [
+          { source: "einvoice", externalId: "inv:ZZ12345678", invoiceNo: "ZZ12345678", occurredAt: "2026-12-19", amount: 210, merchant: "屈臣氏", items: ["化妝棉"] },
+        ],
+      }),
+    },
+  }).text);
+  assert.equal(queryAuthOk.ok, true);
+  assert.equal(queryAuthOk.results[0].member, "m-wife");
+  assert.equal(queryAuthOk.results[0].amount, 210);
+
+  const queryAuthBad = JSON.parse(context.doPost({
+    parameter: { token: "wrong-query-token" },
+    postData: { contents: JSON.stringify({ action: "list" }) },
+  }).text);
+  assert.equal(queryAuthBad.ok, false);
+  assert.equal(queryAuthBad.error, "unauthorized");
+  assert.equal(queryAuthBad.hasQueryToken, true);
+  assert.equal(queryAuthBad.hasBodyToken, false);
 });
