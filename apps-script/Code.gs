@@ -1062,33 +1062,46 @@ function ensureHeaders_(sheet, name) {
 
 var ssCache_ = null;
 var sheetCache_ = {};
-function sheet_(name) {
-  if (sheetCache_[name]) return sheetCache_[name];
+function sheet_(name, forceHeaderCheck) {
+  if (sheetCache_[name]) {
+    if (forceHeaderCheck) ensureHeaders_(sheetCache_[name], name);
+    return sheetCache_[name];
+  }
   if (!ssCache_) ssCache_ = SpreadsheetApp.getActiveSpreadsheet();
   var sheet = ssCache_.getSheetByName(name);
+  var created = false;
   if (!sheet) {
     sheet = ssCache_.insertSheet(name);
     sheet.setFrozenRows(1);
+    created = true;
   }
-  ensureHeaders_(sheet, name);
+  // Only run header RPCs when creating a new sheet, running setup(), or if column capacity is short.
+  if (created || forceHeaderCheck || sheet.getMaxColumns() < SHEETS[name].length) {
+    ensureHeaders_(sheet, name);
+  }
   return sheetCache_[name] = sheet;
 }
 
 function appendRows_(name, rows) {
   if (!rows || !rows.length) return;
   var sheet = sheet_(name);
+  var lastRow = sheet.getLastRow();
+  if (lastRow === 0) {
+    ensureHeaders_(sheet, name);
+    lastRow = sheet.getLastRow();
+  }
   var numCols = rows[0].length;
   if (sheet.getMaxColumns() < numCols) {
     sheet.insertColumnsAfter(sheet.getMaxColumns(), numCols - sheet.getMaxColumns());
   }
-  sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, numCols).setValues(rows);
+  sheet.getRange(lastRow + 1, 1, rows.length, numCols).setValues(rows);
 }
 
 // Run once manually after creating the Sheet, and again after redeploying
 // a version with new columns (it only appends missing headers).
 function setup() {
   sheetCache_ = {};
-  Object.keys(SHEETS).forEach(sheet_);
+  Object.keys(SHEETS).forEach(function (name) { sheet_(name, true); });
   return "sheets ready";
 }
 
@@ -1371,6 +1384,7 @@ function serializeTxRow_(tx, nowIso) {
 function writeNormalizedTx_(tx, existingRow, nowIso) {
   var row = serializeTxRow_(tx, nowIso);
   var sheet = sheet_("transactions");
+  if (sheet.getLastRow() === 0) ensureHeaders_(sheet, "transactions");
   if (existingRow) sheet.getRange(existingRow, 1, 1, row.length).setValues([row]);
   else sheet.appendRow(row);
   return tx.id;
@@ -1568,15 +1582,38 @@ function extractInvoiceRowsFromAttachment_(att) {
 
 // Scan recent Gmail for bank/payment mail and Ministry of Finance invoice
 // digests ("寄送消費資訊" CSV/TXT/ZIP attachments). Read-only on mail.
+// Optimized: batch-fetches thread messages in 1 RPC, skips old messages inside
+// long threads, and checks subject/seen BEFORE fetching heavy MIME bodies.
 function scanGmail_(days) {
-  var query = "newer_than:" + (days || 3) + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 轉帳 OR 匯款 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付) -subject:(\"登入通知\" OR \"登入提醒\" OR \"登入成功\" OR \"驗證碼\" OR \"維護公告\" OR \"電子對帳單\")";
-  var threads = GmailApp.search(query, 0, 50);
+  var lookbackDays = Math.max(1, Number(days) || 3);
+  var maxThreads = lookbackDays <= 3 ? 25 : 45;
+  var cutoffMs = Date.now() - (lookbackDays + 1) * 86400000;
+  var query = "newer_than:" + lookbackDays + "d (消費 OR 扣款 OR 付款 OR 刷卡 OR 轉帳 OR 匯款 OR 發票 OR 載具 OR \"LINE Pay\" OR 街口 OR 全支付) -subject:(\"登入通知\" OR \"登入提醒\" OR \"登入成功\" OR \"驗證碼\" OR \"維護公告\" OR \"電子對帳單\")";
+  var threads = GmailApp.search(query, 0, maxThreads);
+  if (!threads || !threads.length) return [];
+
+  ensureRawSeenCache_();
+  var threadMessages = typeof GmailApp.getMessagesForThreads === "function"
+    ? GmailApp.getMessagesForThreads(threads)
+    : threads.map(function (t) { return t.getMessages(); });
+
   var inputs = [];
-  threads.forEach(function (thread) {
-    thread.getMessages().forEach(function (message) {
+  threadMessages.forEach(function (messages) {
+    (messages || []).forEach(function (message) {
       var externalId = "gmail:" + message.getId();
       if (rawSeen_(externalId)) return;
-      var receivedAt = message.getDate().toISOString();
+
+      var msgDate = message.getDate();
+      // Skip historical messages in long bank notification threads.
+      if (msgDate && msgDate.getTime() < cutoffMs) return;
+
+      var subject = String(message.getSubject() || "");
+      // Fast subject pre-filter before expensive getAttachments() / getPlainBody() RPCs.
+      if (subject && LOGIN_NOTICE_TITLE_RE.test(subject) && !/消費|刷卡|扣款|付款|轉帳|匯款|入帳|提款|發票/.test(subject)) {
+        return;
+      }
+
+      var receivedAt = msgDate ? msgDate.toISOString() : new Date().toISOString();
       var attachments = message.getAttachments();
       var handledAttachment = false;
       attachments.forEach(function (att) {
@@ -1596,8 +1633,8 @@ function scanGmail_(days) {
           externalId: externalId,
           receivedAt: receivedAt,
           occurredAt: receivedAt,
-          title: message.getSubject(),
-          text: message.getPlainBody().slice(0, 4000),
+          title: subject,
+          text: String(message.getPlainBody() || "").slice(0, 4000),
         });
       }
     });
@@ -1851,13 +1888,22 @@ function doPost(e) {
       var all = readTransactions_();
       var month = body.month || Utilities.formatDate(new Date(), "Asia/Taipei", "yyyy-MM");
       var limit = Math.min(1000, Math.max(1, Number(body.limit) || 1000));
-      return json_({
+      var resp = {
         ok: true, summary: summarize(all, month),
         transactions: all.slice().sort(function (a, b) {
           return String(b.occurredAt).localeCompare(String(a.occurredAt));
         }).slice(0, limit),
         review: all.filter(function (tx) { return tx.needsReview; }).slice(-1000),
-      });
+      };
+      // Include settings in the same round-trip when requested, cutting 1 full GAS redirect.
+      if (body.includeSettings) {
+        var st = getSettings_();
+        if (st.ok) {
+          resp.settings = st.settings;
+          resp.hasSettings = true;
+        }
+      }
+      return json_(resp);
     }
     if (action === "upsert") {
       // Structured transaction from the PWA form / quick entry.
@@ -1933,7 +1979,22 @@ function doPost(e) {
       return json_({ ok: true, results: ingest_([manual]) });
     }
     if (action === "sync") {
-      return json_({ ok: true, gmail: scanGmail_(body.days || 3), einvoice: scanEinvoiceApi_() });
+      var gmailRes = scanGmail_(body.days || 3);
+      var einvRes = scanEinvoiceApi_();
+      var changed = []
+        .concat(Array.isArray(gmailRes) ? gmailRes : [])
+        .concat(Array.isArray(einvRes) ? einvRes : [])
+        .filter(function (r) { return r && r.action && r.action !== "ignored"; }).length;
+      var syncResp = { ok: true, gmail: gmailRes, einvoice: einvRes, changed: changed };
+      // Return updated transactions directly when new items arrived so client avoids a 2nd request.
+      if (body.includeList && changed > 0) {
+        var allAfter = readTransactions_();
+        var syncLimit = Math.min(1000, Math.max(1, Number(body.limit) || 1000));
+        syncResp.transactions = allAfter.slice().sort(function (a, b) {
+          return String(b.occurredAt).localeCompare(String(a.occurredAt));
+        }).slice(0, syncLimit);
+      }
+      return json_(syncResp);
     }
     if (action === "confirm") {
       var confirmLock = LockService.getScriptLock();

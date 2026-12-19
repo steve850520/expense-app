@@ -307,4 +307,42 @@ test("same-batch merge deduplicates writes, cross-run einvoice merges with card,
   assert.equal(mailRes[2].action, "created");
   assert.equal(mailRes[2].amount, 1800);
   assert.equal(sheets.transactions.getLastRow(), txCountBeforeMail + 1, "only real transfer should be written to transactions");
+
+  // 6) Combined list+settings in 1 request, and batch Gmail scan skipping old messages & login subjects.
+  post({ action: "saveSettings", settings: { usualPayment: "line_pay" } });
+  const combined = post({ action: "list", includeSettings: true });
+  assert.equal(combined.hasSettings, true);
+  assert.equal(combined.settings.usualPayment, "line_pay");
+
+  let bodyFetchedForOld = false;
+  let bodyFetchedForLogin = false;
+  context.GmailApp.search = () => [{}];
+  context.GmailApp.getMessagesForThreads = () => [[
+    {
+      getId: () => "old-msg-1",
+      getDate: () => new Date(Date.now() - 30 * 86400000), // 30 days old in same thread
+      getSubject: () => "信用卡消費通知",
+      getAttachments: () => { bodyFetchedForOld = true; return []; },
+      getPlainBody: () => { bodyFetchedForOld = true; return "信用卡於星巴克消費 NT$150"; },
+    },
+    {
+      getId: () => "login-msg-2",
+      getDate: () => new Date(),
+      getSubject: () => "【玉山銀行】行動銀行登入通知",
+      getAttachments: () => { bodyFetchedForLogin = true; return []; },
+      getPlainBody: () => { bodyFetchedForLogin = true; return "登入成功"; },
+    },
+    {
+      getId: () => "fresh-msg-3",
+      getDate: () => new Date(),
+      getSubject: () => "信用卡消費通知",
+      getAttachments: () => [],
+      getPlainBody: () => "信用卡於麥當勞消費 NT$169，末四碼5566",
+    },
+  ]];
+  const syncOut = post({ action: "sync", days: 2, includeList: true });
+  assert.equal(bodyFetchedForOld, false, "must skip fetching MIME body for old messages in thread");
+  assert.equal(bodyFetchedForLogin, false, "must skip fetching MIME body for login subject");
+  assert.equal(syncOut.changed, 1);
+  assert.ok(Array.isArray(syncOut.transactions) && syncOut.transactions.some((t) => t.amount === 169));
 });

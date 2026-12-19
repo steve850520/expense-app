@@ -41,6 +41,8 @@ function setQuickStatus(t) { $("quickStatus").textContent = t || ""; }
 
 // ---------- Local Store & O(1) Indexed Cache ----------
 const LS_KEY = "expense.ledger.v1";
+const TX_CACHE_KEY = "expense.serverTx.v1";
+const LAST_SYNC_KEY = "expense.lastGmailSyncAt";
 let store = {
   cards: [], budgets: {}, projects: [], templates: [], fixedItems: [],
   localTx: [], edits: {}, deleted: [], usualPayment: "cash", settingsDirty: false,
@@ -48,6 +50,7 @@ let store = {
 try { Object.assign(store, JSON.parse(localStorage.getItem(LS_KEY) || "{}")); } catch (e) { /* keep defaults */ }
 
 let serverTx = [];
+let hasCachedServerTx = false;
 let txCache = null;
 let txById = new Map();
 let txByMonth = new Map();
@@ -57,6 +60,26 @@ let demoMode = true;
 
 function invalidateCache() { txCache = null; cardIndexCache = null; }
 function saveStore() { localStorage.setItem(LS_KEY, JSON.stringify(store)); invalidateCache(); }
+function saveServerTxCache() {
+  hasCachedServerTx = true;
+  try { localStorage.setItem(TX_CACHE_KEY, JSON.stringify(serverTx)); } catch (e) { /* quota safe */ }
+}
+function hydrateCachedServerTx() {
+  if (!settings.endpoint || !settings.token) return false;
+  try {
+    const raw = localStorage.getItem(TX_CACHE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return false;
+    serverTx = parsed.map(normalizeTx);
+    hasCachedServerTx = true;
+    demoMode = false;
+    invalidateCache();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
 
 function cardIndex() {
   if (cardIndexCache) return cardIndexCache;
@@ -194,16 +217,23 @@ async function syncSettingsToBackend() {
   const res = await tryApi("saveSettings", { settings: { cards, budgets, projects, templates, fixedItems, usualPayment } });
   if (res) { store.settingsDirty = false; saveStore(); }
 }
+async function applyBackendSettings(incomingSettings) {
+  if (store.settingsDirty) {
+    await syncSettingsToBackend();
+    if (store.settingsDirty) return;
+  }
+  if (incomingSettings && Object.keys(incomingSettings).length) {
+    Object.assign(store, incomingSettings, { settingsDirty: false });
+    saveStore();
+  }
+}
 async function loadSettingsFromBackend() {
   if (store.settingsDirty) {
     await syncSettingsToBackend();
     if (store.settingsDirty) return;
   }
   const data = await tryApi("getSettings", {});
-  if (data && data.settings && Object.keys(data.settings).length) {
-    Object.assign(store, data.settings, { settingsDirty: false });
-    saveStore();
-  }
+  if (data && data.settings) await applyBackendSettings(data.settings);
 }
 async function flushPendingTransactions() {
   if (demoMode) return;
@@ -241,17 +271,75 @@ async function flushPendingTransactions() {
   if (changed) saveStore();
 }
 
-let loadPromise = null, lastSyncAt = 0;
-function load(autoSync) {
+let loadPromise = null;
+let gmailSyncPromise = null;
+let lastSyncAt = Number(localStorage.getItem(LAST_SYNC_KEY) || 0);
+
+function recordGmailSyncTime() {
+  lastSyncAt = Date.now();
+  try { localStorage.setItem(LAST_SYNC_KEY, String(lastSyncAt)); } catch (e) { /* ignore */ }
+}
+
+// Non-blocking background Gmail + e-invoice scan: never freezes initial page open.
+function syncGmailInBackground(manual = false) {
+  if (demoMode || !settings.endpoint || !settings.token) return Promise.resolve();
+  if (gmailSyncPromise) return gmailSyncPromise;
+  const syncBtn = $("syncBtn");
+  if (manual) { syncBtn.disabled = true; syncBtn.textContent = "掃描信件…"; }
+  $("modeLabel").textContent = "已連線・背景掃描新信件…";
+
+  gmailSyncPromise = (async () => {
+    try {
+      const res = await api("sync", { days: manual ? 3 : 2, includeList: true });
+      recordGmailSyncTime();
+      if (Array.isArray(res.transactions)) {
+        // New backend returned updated transactions in the same response!
+        serverTx = res.transactions.map(normalizeTx);
+        saveServerTxCache();
+        invalidateCache();
+        renderAll();
+        showToast(`同步完成：更新 ${res.changed} 筆紀錄`);
+      } else if (res.changed === undefined) {
+        // Backward compatibility with older deployed Code.gs: only re-list if new items were ingested.
+        const legacyChanged = (Array.isArray(res.gmail) ? res.gmail.length : 0)
+          + (Array.isArray(res.einvoice) ? res.einvoice.length : 0);
+        if (legacyChanged > 0) {
+          const listed = await api("list", {});
+          serverTx = (listed.transactions || []).map(normalizeTx);
+          saveServerTxCache();
+          invalidateCache();
+          renderAll();
+          showToast(`已同步最新郵件紀錄`);
+        } else if (manual) {
+          showToast("已是最新狀態，沒有新信件");
+        }
+      } else if (manual) {
+        showToast(res.changed > 0 ? `同步完成：更新 ${res.changed} 筆` : "已是最新狀態，沒有新信件");
+      }
+      $("modeLabel").textContent = "已連線・自動同步";
+      setStatus("同步完成");
+    } catch (err) {
+      $("modeLabel").textContent = "已連線・自動同步";
+      if (manual) showToast("郵件掃描逾時或失敗：" + err.message);
+    } finally {
+      if (manual) { syncBtn.disabled = false; syncBtn.textContent = "立即同步"; }
+      gmailSyncPromise = null;
+    }
+  })();
+  return gmailSyncPromise;
+}
+
+function load(autoSync, manual = false) {
   if (loadPromise) return loadPromise;
-  loadPromise = loadInner(autoSync).finally(() => { loadPromise = null; });
+  loadPromise = loadInner(autoSync, manual).finally(() => { loadPromise = null; });
   return loadPromise;
 }
-async function loadInner(autoSync) {
+async function loadInner(autoSync, manual = false) {
   $("endpointInput").value = settings.endpoint;
   $("tokenInput").value = settings.token;
   if (!settings.endpoint || !settings.token) {
     demoMode = true;
+    hasCachedServerTx = false;
     serverTx = demoData(); invalidateCache();
     $("modeLabel").textContent = "示範模式";
     renderAll();
@@ -259,28 +347,44 @@ async function loadInner(autoSync) {
   }
   demoMode = false;
   const syncBtn = $("syncBtn");
-  syncBtn.disabled = true; syncBtn.textContent = "同步中…";
+  if (!hasCachedServerTx) { syncBtn.disabled = true; syncBtn.textContent = "載入中…"; }
   try {
     await flushPendingTransactions();
-    if (autoSync && Date.now() - lastSyncAt > 5 * 60e3) {
-      setStatus("正在掃描最新帳務…");
-      await api("sync", { days: 3 });
-      lastSyncAt = Date.now();
-    }
-    const data = await api("list", {});
-    serverTx = (data.transactions || []).map(normalizeTx); invalidateCache();
+    // Phase 1: Single fast Sheet read (transactions + settings combined in 1 round-trip).
+    const data = await api("list", { includeSettings: true });
+    serverTx = (data.transactions || []).map(normalizeTx);
+    saveServerTxCache();
+    invalidateCache();
+    if (data.hasSettings) await applyBackendSettings(data.settings);
+    else await loadSettingsFromBackend();
     $("modeLabel").textContent = "已連線・自動同步";
-    setStatus("同步完成");
-    await loadSettingsFromBackend();
+    setStatus("載入完成");
+    renderAll();
+
+    // Phase 2: Run slow Gmail scan in the background without blocking UI!
+    // Auto-scan throttled to once every 15 minutes (hourly trigger also runs in cloud).
+    if (manual) {
+      syncBtn.disabled = false;
+      await syncGmailInBackground(true);
+    } else if (autoSync && Date.now() - lastSyncAt > 15 * 60e3) {
+      syncGmailInBackground(false);
+    }
   } catch (err) {
-    demoMode = true;
-    serverTx = demoData(); invalidateCache();
-    $("modeLabel").textContent = "連線失敗（顯示示範資料）";
-    setStatus("載入失敗：" + err.message);
+    if (hasCachedServerTx) {
+      // Offline / weak signal: keep user's real cached ledger instead of wiping with fake demo data!
+      demoMode = false;
+      $("modeLabel").textContent = "離線模式（顯示上次同步帳目）";
+      setStatus("目前離線，新記帳會先存本機並於連線後自動補同步");
+    } else {
+      demoMode = true;
+      serverTx = demoData(); invalidateCache();
+      $("modeLabel").textContent = "連線失敗（顯示示範資料）";
+      setStatus("載入失敗：" + err.message);
+    }
+    renderAll();
   } finally {
-    syncBtn.disabled = false; syncBtn.textContent = "立即同步";
+    if (!gmailSyncPromise) { syncBtn.disabled = false; syncBtn.textContent = "立即同步"; }
   }
-  renderAll();
 }
 
 // ---------- 1. 總覽 (Home) ----------
@@ -471,6 +575,7 @@ async function saveTx(tx, render = true) {
     const saved = res.transaction ? normalizeTx(res.transaction) : tx;
     const i = serverTx.findIndex((t) => t.id === saved.id);
     if (i >= 0) serverTx[i] = saved; else serverTx.unshift(saved);
+    saveServerTxCache();
     store.localTx = store.localTx.filter((t) => t.id !== tx.id && t.id !== saved.id);
     delete store.edits[tx.id];
     tx = saved;
@@ -489,7 +594,7 @@ async function saveTx(tx, render = true) {
 
 async function deleteTx(id, render = true) {
   const res = await tryApi("delete", { id });
-  if (res) serverTx = serverTx.filter((t) => t.id !== id);
+  if (res) { serverTx = serverTx.filter((t) => t.id !== id); saveServerTxCache(); }
   else if (!store.deleted.includes(id)) store.deleted.push(id);
   store.localTx = store.localTx.filter((t) => t.id !== id);
   delete store.edits[id];
@@ -1211,6 +1316,7 @@ $("batchApplyBtn").addEventListener("click", async () => {
         store.localTx = store.localTx.filter((t) => t.id !== id);
         delete store.edits[id];
       }
+      saveServerTxCache();
       saveStore();
     } else {
       for (const p of patches) {
@@ -1239,6 +1345,7 @@ $("batchDeleteBtn").addEventListener("click", async () => {
       serverTx = serverTx.filter((t) => !delSet.has(t.id));
       store.localTx = store.localTx.filter((t) => !delSet.has(t.id));
       for (const id of delSet) delete store.edits[id];
+      saveServerTxCache();
       saveStore();
     } else {
       for (const id of ids) if (!(await deleteTx(id, false))) failed++;
@@ -1259,6 +1366,7 @@ $("clearJunkReviewBtn").addEventListener("click", async () => {
     serverTx = serverTx.filter((t) => !delSet.has(t.id));
     store.localTx = store.localTx.filter((t) => !delSet.has(t.id));
     for (const id of delSet) delete store.edits[id];
+    saveServerTxCache();
     saveStore();
   } else {
     for (const id of junkIds) await deleteTx(id, false);
@@ -1298,6 +1406,7 @@ document.body.addEventListener("click", async (e) => {
       const normalized = normalizeTx(res.transaction);
       const i = serverTx.findIndex((t) => t.id === tx.id);
       if (i >= 0) serverTx[i] = normalized;
+      saveServerTxCache();
       delete store.edits[tx.id];
       saveStore();
       renderAll();
@@ -1490,17 +1599,21 @@ $("resetProjectBtn").addEventListener("click", () => {
 });
 $("saveSettingsBtn").addEventListener("click", () => {
   lastSyncAt = 0;
+  localStorage.removeItem(LAST_SYNC_KEY);
   localStorage.setItem("expense.endpoint", $("endpointInput").value.trim());
   localStorage.setItem("expense.token", $("tokenInput").value.trim());
-  load(true);
+  load(true, true);
 });
 $("clearSettingsBtn").addEventListener("click", () => {
   localStorage.removeItem("expense.endpoint");
   localStorage.removeItem("expense.token");
+  localStorage.removeItem(TX_CACHE_KEY);
+  localStorage.removeItem(LAST_SYNC_KEY);
+  hasCachedServerTx = false;
   load(false);
   showToast("已切換回示範模式");
 });
-$("syncBtn").addEventListener("click", () => { lastSyncAt = 0; load(true); });
+$("syncBtn").addEventListener("click", () => { load(false, true); });
 
 // ---------- Init ----------
 $("monthInput").value = monthStr();
@@ -1509,5 +1622,10 @@ fillCategorySelects();
 fillCardSelects();
 resetForm();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js").catch(() => {});
+// Render cached ledger in 0ms immediately on open, then refresh in background.
+if (hydrateCachedServerTx()) {
+  $("modeLabel").textContent = "已連線・更新中…";
+  renderAll();
+}
 load(true);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) load(true); });
