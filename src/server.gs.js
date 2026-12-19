@@ -479,22 +479,24 @@ function loadMemberContext_() {
 }
 
 function resolveInputMember_(input, precheck, mctx) {
-  if (!mctx) return input.member || "";
+  if (!mctx) return { member: input.member || "", inferred: false };
   if (input.member) {
     var key = String(input.member).trim().toLowerCase();
-    return mctx.byNameOrId[key] || String(input.member).trim();
+    return { member: mctx.byNameOrId[key] || String(input.member).trim(), inferred: false };
   }
   // Check recipient/forwarded email hints for family auto-forwarded Gmail messages.
   var mailHint = String(input.recipientHint || "").toLowerCase();
   for (var i = 0; i < mctx.byEmail.length; i++) {
-    if (mailHint && mailHint.indexOf(mctx.byEmail[i].email) !== -1) return mctx.byEmail[i].id;
+    if (mailHint && mailHint.indexOf(mctx.byEmail[i].email) !== -1) {
+      return { member: mctx.byEmail[i].id, inferred: false };
+    }
   }
   // Supplementary card / bound card auto-attribution by cardId or cardLast4.
   var cId = input.cardId || (precheck && precheck.cardId) || "";
-  if (cId && mctx.cardOwnerById[cId]) return mctx.cardOwnerById[cId];
+  if (cId && mctx.cardOwnerById[cId]) return { member: mctx.cardOwnerById[cId], inferred: false };
   var last4 = input.cardLast4 || (precheck && precheck.cardLast4) || "";
-  if (last4 && mctx.cardOwnerByLast4[last4]) return mctx.cardOwnerByLast4[last4];
-  return mctx.defaultMember || "";
+  if (last4 && mctx.cardOwnerByLast4[last4]) return { member: mctx.cardOwnerByLast4[last4], inferred: false };
+  return { member: mctx.defaultMember || "", inferred: true };
 }
 
 var NON_LEDGER_KINDS_ = { ignore: true, otp: true, failed: true, hold: true };
@@ -535,11 +537,12 @@ function ingest_(inputs) {
         skippedResults.push({ action: "ignored", kind: precheck.kind, merchant: precheck.merchant || "" });
         return;
       }
-      var resolvedMember = resolveInputMember_(ruled, precheck, mctx);
-      if (resolvedMember && ruled.member !== resolvedMember) {
+      var resolvedInfo = resolveInputMember_(ruled, precheck, mctx);
+      if (resolvedInfo.member && (ruled.member !== resolvedInfo.member || ruled.memberInferred !== resolvedInfo.inferred)) {
         var copy = {};
         Object.keys(ruled).forEach(function (k) { copy[k] = ruled[k]; });
-        copy.member = resolvedMember;
+        copy.member = resolvedInfo.member;
+        copy.memberInferred = resolvedInfo.inferred;
         ruled = copy;
       }
       fresh.push(ruled);
@@ -671,8 +674,9 @@ function scanGmail_(days) {
       if (msgDate && msgDate.getTime() < cutoffMs) return;
 
       var subject = String(message.getSubject() || "");
-      // Fast subject pre-filter before expensive getAttachments() / getPlainBody() RPCs.
-      if (subject && LOGIN_NOTICE_TITLE_RE.test(subject) && !/消費|刷卡|扣款|付款|轉帳|匯款|入帳|提款|發票/.test(subject)) {
+      // Fast subject pre-filter before expensive getAttachments() / getPlainBody() RPCs:
+      // skip obvious login/statement notices right away (promo ads still check body for receipts unless purely promo).
+      if (subject && LOGIN_NOTICE_TITLE_RE.test(subject) && !REAL_TX_TITLE_RE.test(subject)) {
         return;
       }
 

@@ -51,6 +51,12 @@ test("legacy categories and kinds map to new categories", () => {
 
 test("guessCategory returns new subcategory names", () => {
   assert.equal(guessCategory("星巴克", []), "餐飲美食");
+  assert.equal(guessCategory("Uber Eats", []), "餐飲美食");
+  assert.equal(guessCategory("foodpanda", []), "餐飲美食");
+  assert.equal(guessCategory("Uber", []), "交通與愛車");
+  assert.equal(mapLegacyCategory("", "expense", "Uber Eats 麥當勞").subCategory, "餐飲美食");
+  assert.equal(mapLegacyCategory("", "expense", "星巴克(含稅)").subCategory, "餐飲美食");
+  assert.equal(mapLegacyCategory("", "expense", "牌照稅").subCategory, "保險與稅費");
   assert.equal(guessCategory("中華電信", []), "通訊與訂閱");
   assert.equal(guessCategory("台電", ["電費"]), "居住與水電");
   assert.equal(guessCategory("Netflix", []), "通訊與訂閱");

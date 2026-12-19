@@ -205,3 +205,64 @@ test("Shopee and e-commerce emails pick final paid total instead of initial/item
   ]);
   assert.equal(transactions.length, 2);
 });
+
+test("Uber/delivery ads, monthly statements, and cancelled orders are ignored; real Uber & Uber Eats receipts parse accurately", async () => {
+  const { guessCategory, parseInvoiceNo } = await import("../src/core.mjs");
+
+  // 1) Uber & Uber Eats promo ads must be ignored even though they contain "付款"/"消費"/$ amounts.
+  for (const ad of [
+    {
+      title: "Uber 專屬乘車優惠：本週享 85 折！",
+      text: "好久不見！輸入優惠序號 UBERTW80，使用 LINE Pay 或信用卡付款享單趟現折 NT$80（最高折抵 $100）。立即叫車！取消訂閱",
+    },
+    {
+      title: "Uber Eats 週末點餐優惠",
+      text: "單筆消費滿 $299 折 $60，結帳付款輸入折扣碼馬上領取免外送費優惠！unsubscribe",
+    },
+    {
+      title: "【國泰世華】12月份信用卡電子帳單通知",
+      text: "本期應繳總金額：NT$18,500，最低應繳金額：NT$1,000，繳款截止日 2026/12/28。",
+    },
+    {
+      title: "蝦皮購物 - 訂單已取消通知",
+      text: "您的訂單已取消，並未完成付款，不會向您收取 NT$450。",
+    },
+  ]) {
+    const parsed = parseEvent({ source: "gmail", receivedAt: at, ...ad });
+    assert.equal(parsed.kind, "ignore", ad.title);
+    assert.equal(parsed.countsAsExpense, false, ad.title);
+  }
+
+  // 2) Real Uber ride receipt (even with "取消訂閱" in footer) parses as 交通與愛車 + bullet card last4.
+  const uberRide = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "您在 Uber 的週五晚間行程收據",
+    text: "感謝您搭乘 Uber。總計 NT$245.00 行程費用 NT$245.00 付款方式 Visa •••• 1234 如需取消訂閱行銷信請點此",
+  });
+  assert.equal(uberRide.kind, "expense");
+  assert.equal(uberRide.amount, 245);
+  assert.equal(uberRide.cardLast4, "1234");
+  assert.equal(uberRide.merchant, "Uber");
+  assert.equal(uberRide.category, "交通與愛車");
+
+  // 3) Real Uber Eats receipt parses as 餐飲美食 (NOT 交通與愛車).
+  const uberEats = parseEvent({
+    source: "gmail",
+    receivedAt: at,
+    title: "透過 Uber Eats 訂購的訂單收據",
+    text: "感謝您透過 Uber Eats 訂購。總計 NT$320 付款方式 Apple Pay •••• 5678 發票號碼：AB-87654321",
+  });
+  assert.equal(uberEats.kind, "expense");
+  assert.equal(uberEats.amount, 320);
+  assert.equal(uberEats.cardLast4, "5678");
+  assert.equal(uberEats.invoiceNo, "AB87654321");
+  assert.equal(uberEats.merchant, "Uber Eats");
+  assert.equal(uberEats.category, "餐飲美食");
+
+  // 4) "含稅" / "免稅" must not hijack categories into 保險與稅費, while real taxes still match.
+  assert.equal(guessCategory("星巴克 (含稅)", ["拿鐵(應稅)"]), "餐飲美食");
+  assert.equal(guessCategory("昇恆昌免稅店", []), "購物消費");
+  assert.equal(guessCategory("房屋稅繳款", []), "保險與稅費");
+  assert.equal(parseInvoiceNo("電子發票號碼 AB-12345678"), "AB12345678");
+});

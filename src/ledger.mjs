@@ -34,15 +34,15 @@ const LEDGER_RULES = [
   ["副業收入", "income", /副業|接案|兼職|外快|稿費|分潤/],
   ["其他進帳", "income", /紅包|中獎|獎學金|補助|退稅/],
   ["投資與繳款", "fund", /繳卡費|信用卡.*(繳款|還款|扣繳)|卡費|股票|基金|證券|投資|儲值|加值|提款|轉帳|匯款|繳貸款|還貸款/],
-  ["旅遊住宿", "expense", /機票|飯店|旅館|酒店|住宿|民宿|旅行社|旅遊|旅行|agoda|booking\.com|airbnb|expedia/i],
-  ["保險與稅費", "expense", /保險|保費|健保|勞保|稅|牌照稅|燃料稅|所得稅/],
-  ["通訊與訂閱", "expense", /電信|中華電信|台灣大哥大|遠傳|亞太|手機費|電話費|網路費|寬頻|光纖|訂閱|netflix|spotify|youtube|disney|icloud|google\s*one|chatgpt|會員費/i],
+  ["旅遊住宿", "expense", /機票|飯店|旅館|酒店|住宿|民宿|旅行社|旅遊|旅行|agoda|booking\.com|airbnb|expedia|klook|kkday/i],
+  ["保險與稅費", "expense", /保險|保費|健保|勞保|國民年金|所得稅|牌照稅|燃料稅|房屋稅|地價稅|營業稅|遺產稅|贈與稅|稅捐|國稅|地方稅|繳稅/],
+  ["通訊與訂閱", "expense", /電信|中華電信|台灣大哥大|遠傳|亞太|手機費|電話費|網路費|寬頻|光纖|訂閱|netflix|spotify|youtube|disney|icloud|google\s*one|chatgpt|claude|app\s*store|google\s*play|會員費/i],
   ["居住與水電", "expense", /房租|租金|管理費|電費|水費|瓦斯|水電|台電|自來水/],
-  ["餐飲美食", "expense", /午餐|晚餐|早餐|宵夜|餐廳|餐飲|便當|雞排|拉麵|麵|飯|咖啡|飲料|手搖|奶茶|星巴克|麥當勞|肯德基|超商|便利商店|7-?eleven|7-?11|全家|萊爾富|ok超商|小吃|火鍋|燒烤|壽司|披薩|漢堡|\bfood\b|\bcafe\b|\brestaurant\b/i],
-  ["交通與愛車", "expense", /捷運|公車|計程車|uber|加油|油錢|停車|高鐵|台鐵|火車|悠遊卡|一卡通|過路費|\betc\b|修車|保養|輪胎/i],
+  ["餐飲美食", "expense", /uber\s*eats|ubereats|優食|foodpanda|富胖達|外送|午餐|晚餐|早餐|宵夜|餐廳|餐飲|便當|雞排|拉麵|麵|飯|咖啡|飲料|手搖|奶茶|星巴克|路易莎|cama|85\s*度\s*c|50\s*嵐|麥當勞|肯德基|摩斯|超商|便利商店|7-?eleven|7-?11|全家|萊爾富|ok超商|小吃|火鍋|燒烤|壽司|披薩|漢堡|\bfood\b|\bcafe\b|\brestaurant\b/i],
+  ["交通與愛車", "expense", /捷運|公車|計程車|uber(?!\s*eats)|yoxi|line\s*(?:taxi|go)|台灣大車隊|55688|加油|油錢|中油|台塑石油|停車|高鐵|台鐵|火車|悠遊卡|一卡通|過路費|\betc\b|e-?tag|youbike|gogoro|修車|保養|輪胎/i],
   ["醫療保健", "expense", /藥局|診所|醫院|牙醫|看醫生|掛號|保健|維他命|眼鏡|醫療|復健/i],
-  ["休閒娛樂", "expense", /電影|遊戲|steam|演唱會|展覽|ktv|唱歌|玩具|書|漫畫|娛樂/i],
-  ["購物消費", "expense", /蝦皮|momo|pchome|百貨|超市|全聯|家樂福|大潤發|costco|好市多|衣服|鞋|包包|購物|買/i],
+  ["休閒娛樂", "expense", /電影|遊戲|steam|playstation|nintendo|演唱會|展覽|ktv|唱歌|玩具|書店|書局|誠品|博客來|買書|電子書|漫畫|娛樂/i],
+  ["購物消費", "expense", /蝦皮|shopee|momo|pchome|coupang|酷澎|淘寶|百貨|超市|全聯|家樂福|大潤發|costco|好市多|屈臣氏|康是美|寶雅|uniqlo|無印良品|ikea|衣服|鞋|包包|購物|買/i],
 ];
 
 function ledgerText(value) {

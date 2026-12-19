@@ -157,6 +157,29 @@ body {
   font-size: 11px;
   font-weight: 750;
 }
+.srcBadge {
+  display: inline-block;
+  background: rgba(15, 76, 92, 0.09);
+  color: var(--muted);
+  border-radius: 6px;
+  padding: 1px 6px;
+  margin-right: 5px;
+  font-size: 11px;
+  font-weight: 650;
+}
+.srcBadge.merged {
+  background: rgba(15, 138, 95, 0.13);
+  color: var(--green);
+}
+.srcBadge.warn {
+  background: rgba(217, 130, 11, 0.16);
+  color: var(--yellow);
+}
+@media (prefers-color-scheme: dark) {
+  .srcBadge { background: rgba(255, 255, 255, 0.08); color: var(--muted); }
+  .srcBadge.merged { background: rgba(34, 168, 152, 0.2); color: #5eead4; }
+  .srcBadge.warn { background: rgba(217, 130, 11, 0.24); color: #fcd34d; }
+}
 
 /* 主導覽列：手機底部固定拇指列、電腦頂部置中列 */
 .navBar {

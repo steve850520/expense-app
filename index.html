@@ -136,6 +136,7 @@
         <h2 id="formTitle">手動記一筆</h2>
         <button type="button" id="resetFormBtn" class="small ghost">重設</button>
       </div>
+      <p id="txOriginHint" class="muted smallText" hidden></p>
       <form id="txForm">
         <input type="hidden" id="fId">
         <div class="typePills" id="typePills" role="radiogroup" aria-label="交易類型">
@@ -213,8 +214,20 @@
       <p class="muted smallText" id="monthChartSummary"></p>
 
       <details id="filterDrawer" class="innerDrawer">
-        <summary id="filterSummary">進階篩選・匯出 CSV</summary>
+        <summary id="filterSummary">進階篩選（來源・分類・卡片）・匯出 CSV</summary>
         <div class="grid2 drawerGrid">
+          <label>資料來源
+            <select id="qSource">
+              <option value="">全部來源</option>
+              <option value="gmail">Gmail 信箱</option>
+              <option value="einvoice">電子發票／發票存摺</option>
+              <option value="notification">手機／簡訊捷徑</option>
+              <option value="manual">手動記帳</option>
+              <option value="merged">已多來源合併</option>
+              <option value="unmerged_auto">單一自動來源（未對到發票）</option>
+              <option value="review">待確認項目</option>
+            </select>
+          </label>
           <label>分類<select id="qCategory"><option value="">全部分類</option></select></label>
           <label>卡片／支付<select id="qCard"><option value="">全部</option></select></label>
           <label>幣別<select id="qCurrency"><option value="">全部幣別</option><option>TWD</option><option>JPY</option><option>USD</option><option>EUR</option><option>KRW</option><option>THB</option><option>VND</option><option>CNY</option><option>HKD</option><option>GBP</option></select></label>

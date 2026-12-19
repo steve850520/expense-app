@@ -1,6 +1,7 @@
 import { CATEGORY_GROUPS, SUB_TO_MAIN, mapLegacyCategory, parseQuickEntry, convertCurrency, installmentInfo, recommendCards, budgetStatus, fixedExpenseAlerts, invoiceLotteryInfo } from "./src/ledger.mjs";
 
 const PAYMENT_LABELS = { credit_card: "信用卡", bank_card: "銀行卡", line_pay: "LINE Pay", jkopay: "街口支付", pxpay_plus: "全支付", easycard: "悠遊卡", ipas: "一卡通", cash: "現金", company_points: "公司點數", bank_transfer: "銀行轉帳", unknown: "支付方式未知" };
+const SOURCE_LABELS = { manual: "手動", gmail: "Gmail", einvoice: "電子發票", invos: "發票存摺", notification: "手機捷徑", shortcut: "手機捷徑", sms: "簡訊捷徑", demo: "示範" };
 const PLAN_TABS = ["cards", "budget", "travel", "annual"];
 const WEEK = ["日", "一", "二", "三", "四", "五", "六"];
 const TRAVEL_CATS = ["交通", "住宿", "餐飲", "活動", "購物"];
@@ -307,6 +308,20 @@ function txMatchesCard(tx, cardId) {
 function cardName(tx) {
   const card = findTxCard(tx);
   return card ? card.name : (PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod || "支付方式未知");
+}
+function txSources(tx) {
+  const raw = Array.isArray(tx.sources) && tx.sources.length ? tx.sources : (tx.source ? [tx.source] : ["manual"]);
+  return [...new Set(raw.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean))];
+}
+function sourceLabel(tx) {
+  const labels = txSources(tx).map((s) => SOURCE_LABELS[s] || s);
+  return [...new Set(labels)].join("＋") || "手動";
+}
+function sourceBadgeHtml(tx) {
+  const srcs = txSources(tx);
+  const cls = tx.needsReview ? "srcBadge warn" : (srcs.length >= 2 ? "srcBadge merged" : "srcBadge");
+  const prefix = srcs.length >= 2 ? "✓ " : "";
+  return `<span class="${cls}" title="資料來源">${prefix}來源:${escapeHtml(sourceLabel(tx))}</span>`;
 }
 
 // ---------- Top View Switcher & Member Selects ----------
@@ -691,7 +706,7 @@ function renderHome() {
     <span class="txActions"><button type="button" class="small ghost" data-edit="${escapeHtml(tx.id)}">編輯</button>
     <button type="button" class="small" data-confirm="${escapeHtml(tx.id)}">確認</button>
     <button type="button" class="small danger" data-delete="${escapeHtml(tx.id)}">刪除</button></span></div>
-    <div class="txMeta">${escapeHtml(cardName(tx))}・${escapeHtml(tx.subCategory)}・${escapeHtml(tx.date)}</div></li>`;
+    <div class="txMeta">${sourceBadgeHtml(tx)}<span class="badge">${escapeHtml(cardName(tx))}</span>${escapeHtml(tx.subCategory)}・${escapeHtml(tx.date)}${tx.invoiceNo ? "・發票:" + escapeHtml(tx.invoiceNo) : ""}</div></li>`;
   }).join("");
 
   renderAlerts(month);
@@ -853,6 +868,8 @@ function resetForm() {
   if ($("entryMember")) $("entryMember").value = activeWriter;
   if ($("fMember")) $("fMember").value = activeWriter;
   $("formTitle").textContent = "手動記一筆";
+  $("txOriginHint").hidden = true;
+  $("txOriginHint").textContent = "";
   $("instHint").textContent = "";
   $("advDrawer").open = false;
 }
@@ -878,6 +895,17 @@ function fillForm(tx) {
   $("fInstPeriods").value = tx.installmentPeriods || "";
   $("fInstIndex").value = tx.installmentIndex || "";
   $("formTitle").textContent = tx.id ? "編輯紀錄" : "手動記一筆";
+  const originEl = $("txOriginHint");
+  if (tx.id) {
+    const parts = [`資料來源：${sourceLabel(tx)}`];
+    if (tx.invoiceNo) parts.push(`發票號碼：${tx.invoiceNo}`);
+    if (tx.cardLast4) parts.push(`卡號末四碼：${tx.cardLast4}`);
+    if (tx.needsReview) parts.push("狀態：待確認");
+    originEl.textContent = parts.join(" ｜ ");
+    originEl.hidden = false;
+  } else {
+    originEl.hidden = true;
+  }
   $("advDrawer").open = Boolean(tx.cardId || tx.project || tx.note || tx.isFixed || isForeign || tx.installmentTotal);
   updateInstHint();
   switchTab("entry");
@@ -901,6 +929,7 @@ function formTx() {
   const type = $("fType").value;
   const cardId = $("fCard").value;
   const card = cardIndex().byId.get(cardId);
+  const existing = $("fId").value ? (allTx(), txById.get($("fId").value)) : null;
   return normalizeTx({
     id: $("fId").value || uid(),
     occurredAt: $("fDate").value + "T12:00:00+08:00",
@@ -909,7 +938,8 @@ function formTx() {
     signedAmount: amount == null ? null : (type === "refund" ? -Math.abs(amount) : Math.abs(amount)),
     type, mainCategory: $("fMain").value, subCategory: $("fSub").value,
     paymentMethod: $("fPayment").value, cardId,
-    cardLast4: card && card.last4 ? card.last4 : "",
+    cardLast4: card && card.last4 ? card.last4 : (existing ? existing.cardLast4 : ""),
+    invoiceNo: existing ? existing.invoiceNo : "",
     member: $("fMember").value || $("entryMember").value || getMyMemberId(),
     project: $("fProject").value.trim(), note: $("fNote").value.trim(),
     currency, originalAmount: isForeign ? original : amount, fxRate: fx,
@@ -919,7 +949,7 @@ function formTx() {
     installmentIndex: $("fInstIndex").value ? Number($("fInstIndex").value) : null,
     kind: type === "refund" ? "refund" : type === "income" ? "income" : type === "fund" ? "transfer" : "expense",
     needsReview: false,
-    sources: ["manual"],
+    sources: existing && existing.sources && existing.sources.length ? existing.sources : ["manual"],
   });
 }
 
@@ -942,14 +972,27 @@ function fillYearSelect() {
   $("qYear").value = years.includes(keep) ? keep : years[0];
 }
 function updateFilterBadge() {
-  const count = [$("qCategory").value, $("qCard").value, $("qCurrency").value, $("qProject").value.trim()].filter(Boolean).length;
-  $("filterSummary").textContent = count ? `進階篩選（已套用 ${count} 項）・匯出 CSV` : "進階篩選・匯出 CSV";
+  const count = [$("qSource").value, $("qCategory").value, $("qCard").value, $("qCurrency").value, $("qProject").value.trim()].filter(Boolean).length;
+  $("filterSummary").textContent = count ? `進階篩選（已套用 ${count} 項）・匯出 CSV` : "進階篩選（來源・分類・卡片）・匯出 CSV";
+}
+function matchSourceFilter(tx, srcSel) {
+  if (!srcSel) return true;
+  const srcs = txSources(tx);
+  if (srcSel === "gmail") return srcs.includes("gmail");
+  if (srcSel === "einvoice") return srcs.includes("einvoice") || srcs.includes("invos");
+  if (srcSel === "notification") return srcs.includes("notification") || srcs.includes("shortcut") || srcs.includes("sms");
+  if (srcSel === "manual") return srcs.includes("manual");
+  if (srcSel === "merged") return srcs.length >= 2;
+  if (srcSel === "unmerged_auto") return !srcs.includes("manual") && !srcs.includes("demo") && !srcs.includes("einvoice") && !srcs.includes("invos");
+  if (srcSel === "review") return !!tx.needsReview;
+  return srcs.includes(srcSel);
 }
 function filteredTx(ignoreMonth = false) {
   const scope = normalizeViewScope();
   const yr = listYear();
   const mo = $("qMonthSelect").value;
   const kw = $("qKeyword").value.trim().toLowerCase();
+  const srcSel = $("qSource").value;
   const cat = $("qCategory").value;
   const cardSel = $("qCard").value;
   const currency = $("qCurrency").value;
@@ -957,12 +1000,13 @@ function filteredTx(ignoreMonth = false) {
   const basePool = !ignoreMonth && mo ? (allTx(), txByMonth.get(`${yr}-${mo}`) || []) : (allTx(), txByYear.get(String(yr)) || []);
   return basePool.filter((tx) => {
     if (!inScope(tx, scope)) return false;
+    if (srcSel && !matchSourceFilter(tx, srcSel)) return false;
     if (cat && tx.subCategory !== cat) return false;
     if (currency && tx.currency !== currency) return false;
     if (project && !(tx.project || "").includes(project)) return false;
     if (cardSel.startsWith("card:") && !txMatchesCard(tx, cardSel.slice(5))) return false;
     if (cardSel.startsWith("pay:") && tx.paymentMethod !== cardSel.slice(4)) return false;
-    if (kw && !`${tx.merchant} ${tx.note} ${(tx.items || []).join(" ")} ${tx.project} ${memberName(txMemberId(tx))}`.toLowerCase().includes(kw)) return false;
+    if (kw && !`${tx.merchant} ${tx.note} ${(tx.items || []).join(" ")} ${tx.project} ${tx.invoiceNo || ""} ${sourceLabel(tx)} ${memberName(txMemberId(tx))}`.toLowerCase().includes(kw)) return false;
     return true;
   });
 }
@@ -1032,8 +1076,10 @@ function renderList() {
       const amtCls = tx.type === "income" ? "amt-inc" : tx.type === "refund" ? "amt-ref" : tx.type === "fund" ? "amt-fund" : "";
       const amtTxt = tx.type === "refund" ? `-${absMoney}` : tx.type === "income" ? `+${absMoney}` : absMoney;
       const mBadge = showMemberBadge ? `<span class="memberBadge">${escapeHtml(memberName(txMemberId(tx)))}</span>` : "";
+      const sBadge = sourceBadgeHtml(tx);
       const tags = [
         tx.type === "refund" ? "退款" : tx.type === "fund" ? "資金流動" : tx.subCategory,
+        tx.invoiceNo ? `發票:${tx.invoiceNo}` : "",
         tx.project ? `專案:${tx.project}` : "",
         tx.isFixed ? "固定" : "",
         inst ? `分期剩${inst.remainingPeriods}期` : "",
@@ -1044,7 +1090,7 @@ function renderList() {
         <input type="checkbox" class="txCheck" value="${escapeHtml(tx.id)}" aria-label="勾選 ${escapeHtml(tx.merchant || "紀錄")}"${selectedTxIds.has(tx.id) ? " checked" : ""}>
         <div class="txMain">
           <div class="txTop"><span class="txTitle">${escapeHtml(tx.merchant || "待確認商家")}</span><span class="${amtCls}">${amtTxt}</span></div>
-          <div class="txMeta">${mBadge}<span class="badge">${escapeHtml(cardName(tx))}</span>${escapeHtml(tags)}${escapeHtml(fx)}</div>
+          <div class="txMeta">${mBadge}${sBadge}<span class="badge">${escapeHtml(cardName(tx))}</span>${escapeHtml(tags)}${escapeHtml(fx)}</div>
         </div>
         <div class="txActions">
           <button type="button" class="small ghost" data-edit="${escapeHtml(tx.id)}">編輯</button>
@@ -1058,11 +1104,13 @@ function renderList() {
 
 function exportCsv() {
   const rows = filteredTx();
-  const head = ["日期", "成員", "類型", "主分類", "子分類", "名稱", "金額台幣", "支付方式", "卡片", "專案", "幣別", "原幣金額", "匯率", "備註", "固定", "分期"];
+  const head = ["日期", "成員", "資料來源", "發票號碼", "類型", "主分類", "子分類", "名稱", "金額台幣", "支付方式", "卡片", "專案", "幣別", "原幣金額", "匯率", "備註", "固定", "分期"];
   const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
   const lines = [head.map(esc).join(",")].concat(rows.map((tx) => [
     tx.date,
     memberName(txMemberId(tx)),
+    sourceLabel(tx),
+    tx.invoiceNo || "",
     tx.type === "refund" ? "退款" : tx.type === "income" ? "收入" : tx.type === "fund" ? "資金流動" : "支出",
     tx.mainCategory, tx.subCategory, tx.merchant, tx.signedAmount,
     PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod, cardName(tx), tx.project,
@@ -1519,10 +1567,10 @@ $("receiptInput").addEventListener("change", (ev) => {
 let searchTimer;
 ["qKeyword", "qProject"].forEach((id) =>
   $(id).addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(renderList, 120); }));
-["qYear", "qMonthSelect", "qCategory", "qCard", "qCurrency"].forEach((id) =>
+["qYear", "qMonthSelect", "qSource", "qCategory", "qCard", "qCurrency"].forEach((id) =>
   $(id).addEventListener("change", () => { clearTimeout(searchTimer); renderList(); }));
 $("clearFilterBtn").addEventListener("click", () => {
-  ["qKeyword", "qCategory", "qCard", "qCurrency", "qProject"].forEach((id) => { $(id).value = ""; });
+  ["qKeyword", "qSource", "qCategory", "qCard", "qCurrency", "qProject"].forEach((id) => { $(id).value = ""; });
   renderList();
 });
 $("exportCsvBtn").addEventListener("click", exportCsv);
