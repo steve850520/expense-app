@@ -197,4 +197,11 @@ test("Shopee and e-commerce emails pick final paid total instead of initial/item
     text: "蝦皮購物 保溫瓶 原價 $990 $599 優惠 -$50 $549",
   });
   assert.equal(shopeeCrossedOut.amount, 549);
+
+  // Two different family members buying the same priced item on the same day stay separate.
+  const { transactions } = processEvents([], [
+    { source: "manual", occurredAt: at, merchant: "麥當勞", amount: 150, paymentMethod: "cash", member: "me" },
+    { source: "manual", occurredAt: at, merchant: "麥當勞", amount: 150, paymentMethod: "cash", member: "wife" },
+  ]);
+  assert.equal(transactions.length, 2);
 });

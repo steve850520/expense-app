@@ -39,15 +39,82 @@ function showToast(msg) {
 function setStatus(t) { $("status").textContent = t || ""; }
 function setQuickStatus(t) { $("quickStatus").textContent = t || ""; }
 
-// ---------- Local Store & O(1) Indexed Cache ----------
+async function copyText(text, okMsg) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okMsg || "已複製到剪貼簿");
+  } catch (e) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
+    showToast(okMsg || "已複製到剪貼簿");
+  }
+}
+
+// ---------- Local Store, Family Members & O(1) Indexed Cache ----------
 const LS_KEY = "expense.ledger.v1";
 const TX_CACHE_KEY = "expense.serverTx.v1";
 const LAST_SYNC_KEY = "expense.lastGmailSyncAt";
+const MY_MEMBER_KEY = "expense.myMemberId";
+const VIEW_SCOPE_KEY = "expense.viewScope";
+
 let store = {
-  cards: [], budgets: {}, projects: [], templates: [], fixedItems: [],
+  members: [{ id: "me", name: "我", email: "" }],
+  defaultMember: "me",
+  cards: [], budgets: {}, memberBudgets: {}, projects: [], templates: [], fixedItems: [],
   localTx: [], edits: {}, deleted: [], usualPayment: "cash", settingsDirty: false,
 };
 try { Object.assign(store, JSON.parse(localStorage.getItem(LS_KEY) || "{}")); } catch (e) { /* keep defaults */ }
+
+function ensureMembers() {
+  if (!Array.isArray(store.members) || !store.members.length) {
+    store.members = [{ id: "me", name: "我", email: "" }];
+  }
+  if (!store.defaultMember || !store.members.some((m) => m.id === store.defaultMember)) {
+    store.defaultMember = store.members[0].id;
+  }
+  if (!store.memberBudgets || typeof store.memberBudgets !== "object") {
+    store.memberBudgets = {};
+  }
+}
+ensureMembers();
+
+let viewScope = localStorage.getItem(VIEW_SCOPE_KEY) || "all";
+function normalizeViewScope() {
+  ensureMembers();
+  if (store.members.length <= 1) return "all";
+  if (viewScope !== "all" && !store.members.some((m) => m.id === viewScope)) {
+    viewScope = "all";
+    localStorage.setItem(VIEW_SCOPE_KEY, viewScope);
+  }
+  return viewScope;
+}
+function getMyMemberId() {
+  ensureMembers();
+  const saved = localStorage.getItem(MY_MEMBER_KEY);
+  if (saved && store.members.some((m) => m.id === saved)) return saved;
+  return store.defaultMember || store.members[0].id;
+}
+function setMyMemberId(id) {
+  localStorage.setItem(MY_MEMBER_KEY, id);
+  if ($("entryMember")) $("entryMember").value = id;
+  if ($("fMember")) $("fMember").value = id;
+}
+function isMultiMember() { ensureMembers(); return store.members.length > 1; }
+function memberName(id) {
+  if (!id || id === "shared") return "家庭共用";
+  const m = store.members.find((x) => x.id === id || x.name === id);
+  return m ? m.name : id;
+}
+function resolveMemberId(raw) {
+  if (!raw) return "";
+  const s = String(raw).trim().toLowerCase();
+  const m = store.members.find((x) => x.id.toLowerCase() === s || x.name.trim().toLowerCase() === s);
+  return m ? m.id : "";
+}
 
 let serverTx = [];
 let hasCachedServerTx = false;
@@ -59,7 +126,7 @@ let cardIndexCache = null;
 let demoMode = true;
 
 function invalidateCache() { txCache = null; cardIndexCache = null; }
-function saveStore() { localStorage.setItem(LS_KEY, JSON.stringify(store)); invalidateCache(); }
+function saveStore() { ensureMembers(); localStorage.setItem(LS_KEY, JSON.stringify(store)); invalidateCache(); }
 function saveServerTxCache() {
   hasCachedServerTx = true;
   try { localStorage.setItem(TX_CACHE_KEY, JSON.stringify(serverTx)); } catch (e) { /* quota safe */ }
@@ -93,12 +160,14 @@ function cardIndex() {
 
 function demoData() {
   const m = monthStr();
-  const mk = (d, merchant, amount, sub, pay, extra) => normalizeTx(Object.assign({ id: "demo-" + d + merchant, occurredAt: m + "-" + d + "T12:00:00+08:00", merchant, amount, signedAmount: amount, category: sub, subCategory: sub, paymentMethod: pay, kind: "expense", countsAsExpense: true, sources: ["demo"] }, extra || {}));
+  const firstId = store.members[0].id;
+  const secondId = (store.members[1] && store.members[1].id) || firstId;
+  const mk = (d, merchant, amount, sub, pay, extra) => normalizeTx(Object.assign({ id: "demo-" + d + merchant, occurredAt: m + "-" + d + "T12:00:00+08:00", merchant, amount, signedAmount: amount, category: sub, subCategory: sub, paymentMethod: pay, member: firstId, kind: "expense", countsAsExpense: true, sources: ["demo"] }, extra || {}));
   return [
     mk("02", "房租", 15000, "居住與水電", "bank_transfer", { isFixed: true }),
     mk("03", "午餐", 150, "餐飲美食", "cash"),
-    mk("05", "全聯福利中心", 856, "購物消費", "credit_card", { items: ["牛奶", "雞蛋"] }),
-    mk("08", "捷運", 560, "交通與愛車", "easycard"),
+    mk("05", "全聯福利中心", 856, "購物消費", "credit_card", { items: ["牛奶", "雞蛋"], member: secondId }),
+    mk("08", "捷運", 560, "交通與愛車", "easycard", { member: secondId }),
     mk("10", "薪資", 52000, "薪資獎金", "bank_transfer", { kind: "income", type: "income", mainCategory: "收入", signedAmount: 52000, countsAsExpense: false }),
     mk("12", "信用卡繳款", 856, "投資與繳款", "bank_transfer", { kind: "card_payment", type: "fund", mainCategory: "資金流動", countsAsExpense: false }),
   ];
@@ -129,6 +198,7 @@ function normalizeTx(tx) {
     paymentMethod: tx.paymentMethod || "unknown",
     cardId: tx.cardId || "",
     cardLast4: tx.cardLast4 || "",
+    member: tx.member ? String(tx.member).trim() : "",
     project: tx.project || "",
     note: tx.note || "",
     currency: tx.currency || "TWD",
@@ -172,16 +242,62 @@ function allTx() {
   return txCache;
 }
 
-const isTravel = (tx) => tx.mainCategory === "專案支出" || !!tx.project;
-function monthTx(month, includeTravel) {
-  allTx();
-  const rows = txByMonth.get(month) || [];
-  return includeTravel ? rows : rows.filter((tx) => !isTravel(tx));
-}
-function yearTx(year) { allTx(); return txByYear.get(String(year)) || []; }
 function findTxCard(tx) {
   const { byId, byLast4 } = cardIndex();
   return (tx.cardId && byId.get(tx.cardId)) || (tx.cardLast4 && byLast4.get(tx.cardLast4)) || null;
+}
+// Effective member of a transaction: explicit member > cardholder of matched card > primary owner.
+function txMemberId(tx) {
+  if (tx.member) {
+    const resolved = resolveMemberId(tx.member);
+    if (resolved) return resolved;
+  }
+  const card = findTxCard(tx);
+  if (card && card.member && card.member !== "shared") {
+    const resolvedCardOwner = resolveMemberId(card.member);
+    if (resolvedCardOwner) return resolvedCardOwner;
+  }
+  return store.defaultMember || store.members[0].id;
+}
+function inScope(tx, scope = normalizeViewScope()) {
+  if (!isMultiMember() || scope === "all") return true;
+  return txMemberId(tx) === scope;
+}
+function visibleCards(scope = normalizeViewScope()) {
+  if (!isMultiMember() || scope === "all") return store.cards;
+  return store.cards.filter((c) => !c.member || c.member === "shared" || c.member === scope);
+}
+function visibleFixedItems(scope = normalizeViewScope()) {
+  const items = store.fixedItems || [];
+  if (!isMultiMember() || scope === "all") return items;
+  return items.filter((f) => !f.member || f.member === "shared" || f.member === scope);
+}
+function effectiveBudgets(scope = normalizeViewScope()) {
+  if (!isMultiMember()) return store.budgets || {};
+  if (scope !== "all") return (store.memberBudgets && store.memberBudgets[scope]) || {};
+  // Family combined view: use family budget if set for a category, else sum individual member budgets.
+  const combined = Object.assign({}, store.budgets || {});
+  const subs = Object.keys(CATEGORY_GROUPS).filter((m) => m !== "收入" && m !== "資金流動").flatMap((m) => CATEGORY_GROUPS[m]);
+  for (const sub of subs) {
+    if (Number(combined[sub]) > 0) continue;
+    let memberSum = 0;
+    for (const m of store.members) {
+      memberSum += Number((store.memberBudgets && store.memberBudgets[m.id] && store.memberBudgets[m.id][sub]) || 0);
+    }
+    if (memberSum > 0) combined[sub] = memberSum;
+  }
+  return combined;
+}
+
+const isTravel = (tx) => tx.mainCategory === "專案支出" || !!tx.project;
+function monthTx(month, includeTravel, scope = normalizeViewScope()) {
+  allTx();
+  const rows = txByMonth.get(month) || [];
+  return rows.filter((tx) => inScope(tx, scope) && (includeTravel || !isTravel(tx)));
+}
+function yearTx(year, scope = normalizeViewScope()) {
+  allTx();
+  return (txByYear.get(String(year)) || []).filter((tx) => inScope(tx, scope));
 }
 function txMatchesCard(tx, cardId) {
   const card = cardIndex().byId.get(cardId);
@@ -192,6 +308,58 @@ function cardName(tx) {
   const card = findTxCard(tx);
   return card ? card.name : (PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod || "支付方式未知");
 }
+
+// ---------- Top View Switcher & Member Selects ----------
+function renderMemberBar() {
+  ensureMembers();
+  const bar = $("memberBar");
+  const multi = isMultiMember();
+  bar.hidden = !multi;
+  const scope = normalizeViewScope();
+  if (multi) {
+    bar.innerHTML = `<button type="button" data-scope="all" class="${scope === "all" ? "active" : ""}">家庭合計</button>` +
+      store.members.map((m) => `<button type="button" data-scope="${escapeHtml(m.id)}" class="${scope === m.id ? "active" : ""}">${escapeHtml(m.name)}</button>`).join("");
+  }
+  $("entryMemberWrap").hidden = !multi;
+  const memberOpts = options(store.members.map((m) => [m.id, m.name]));
+  const sharedAndMemberOpts = `<option value="shared">家庭共用</option>` + memberOpts;
+  const defaultEntryMember = scope !== "all" ? scope : getMyMemberId();
+
+  const keepEntry = $("entryMember").value;
+  $("entryMember").innerHTML = memberOpts;
+  $("entryMember").value = store.members.some((m) => m.id === keepEntry) ? keepEntry : defaultEntryMember;
+
+  const keepFMember = $("fMember").value;
+  $("fMember").innerHTML = memberOpts;
+  $("fMember").value = store.members.some((m) => m.id === keepFMember) ? keepFMember : $("entryMember").value;
+
+  const keepCMember = $("cMember").value;
+  $("cMember").innerHTML = sharedAndMemberOpts;
+  $("cMember").value = keepCMember && (keepCMember === "shared" || store.members.some((m) => m.id === keepCMember)) ? keepCMember : "shared";
+
+  const keepFxMember = $("fxMember").value;
+  $("fxMember").innerHTML = sharedAndMemberOpts;
+  $("fxMember").value = keepFxMember && (keepFxMember === "shared" || store.members.some((m) => m.id === keepFxMember)) ? keepFxMember : "shared";
+
+  const keepBatchMember = $("batchMember").value;
+  $("batchMember").innerHTML = `<option value="">改歸屬成員（不更改）</option>` + memberOpts;
+  $("batchMember").value = store.members.some((m) => m.id === keepBatchMember) ? keepBatchMember : "";
+}
+
+$("memberBar").addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-scope]");
+  if (!btn) return;
+  viewScope = btn.dataset.scope;
+  localStorage.setItem(VIEW_SCOPE_KEY, viewScope);
+  const targetMember = viewScope !== "all" ? viewScope : getMyMemberId();
+  $("entryMember").value = targetMember;
+  if (!$("fId").value) $("fMember").value = targetMember;
+  renderMemberBar();
+  renderAll();
+});
+$("entryMember").addEventListener("change", () => {
+  if (!$("fId").value) $("fMember").value = $("entryMember").value;
+});
 
 // ---------- Backend Sync ----------
 async function api(action, payload) {
@@ -213,8 +381,10 @@ async function tryApi(action, payload) {
 async function syncSettingsToBackend() {
   store.settingsDirty = true;
   saveStore();
-  const { cards, budgets, projects, templates, fixedItems, usualPayment } = store;
-  const res = await tryApi("saveSettings", { settings: { cards, budgets, projects, templates, fixedItems, usualPayment } });
+  const { members, defaultMember, cards, budgets, memberBudgets, projects, templates, fixedItems, usualPayment } = store;
+  const res = await tryApi("saveSettings", {
+    settings: { members, defaultMember, cards, budgets, memberBudgets, projects, templates, fixedItems, usualPayment },
+  });
   if (res) { store.settingsDirty = false; saveStore(); }
 }
 async function applyBackendSettings(incomingSettings) {
@@ -225,6 +395,7 @@ async function applyBackendSettings(incomingSettings) {
   if (incomingSettings && Object.keys(incomingSettings).length) {
     Object.assign(store, incomingSettings, { settingsDirty: false });
     saveStore();
+    renderMemberBar();
   }
 }
 async function loadSettingsFromBackend() {
@@ -280,7 +451,6 @@ function recordGmailSyncTime() {
   try { localStorage.setItem(LAST_SYNC_KEY, String(lastSyncAt)); } catch (e) { /* ignore */ }
 }
 
-// Non-blocking background Gmail + e-invoice scan: never freezes initial page open.
 function syncGmailInBackground(manual = false) {
   if (demoMode || !settings.endpoint || !settings.token) return Promise.resolve();
   if (gmailSyncPromise) return gmailSyncPromise;
@@ -293,14 +463,12 @@ function syncGmailInBackground(manual = false) {
       const res = await api("sync", { days: manual ? 3 : 2, includeList: true });
       recordGmailSyncTime();
       if (Array.isArray(res.transactions)) {
-        // New backend returned updated transactions in the same response!
         serverTx = res.transactions.map(normalizeTx);
         saveServerTxCache();
         invalidateCache();
         renderAll();
         showToast(`同步完成：更新 ${res.changed} 筆紀錄`);
       } else if (res.changed === undefined) {
-        // Backward compatibility with older deployed Code.gs: only re-list if new items were ingested.
         const legacyChanged = (Array.isArray(res.gmail) ? res.gmail.length : 0)
           + (Array.isArray(res.einvoice) ? res.einvoice.length : 0);
         if (legacyChanged > 0) {
@@ -309,7 +477,7 @@ function syncGmailInBackground(manual = false) {
           saveServerTxCache();
           invalidateCache();
           renderAll();
-          showToast(`已同步最新郵件紀錄`);
+          showToast("已同步最新郵件紀錄");
         } else if (manual) {
           showToast("已是最新狀態，沒有新信件");
         }
@@ -342,6 +510,7 @@ async function loadInner(autoSync, manual = false) {
     hasCachedServerTx = false;
     serverTx = demoData(); invalidateCache();
     $("modeLabel").textContent = "示範模式";
+    renderMemberBar();
     renderAll();
     return;
   }
@@ -350,7 +519,6 @@ async function loadInner(autoSync, manual = false) {
   if (!hasCachedServerTx) { syncBtn.disabled = true; syncBtn.textContent = "載入中…"; }
   try {
     await flushPendingTransactions();
-    // Phase 1: Single fast Sheet read (transactions + settings combined in 1 round-trip).
     const data = await api("list", { includeSettings: true });
     serverTx = (data.transactions || []).map(normalizeTx);
     saveServerTxCache();
@@ -359,10 +527,9 @@ async function loadInner(autoSync, manual = false) {
     else await loadSettingsFromBackend();
     $("modeLabel").textContent = "已連線・自動同步";
     setStatus("載入完成");
+    renderMemberBar();
     renderAll();
 
-    // Phase 2: Run slow Gmail scan in the background without blocking UI!
-    // Auto-scan throttled to once every 15 minutes (hourly trigger also runs in cloud).
     if (manual) {
       syncBtn.disabled = false;
       await syncGmailInBackground(true);
@@ -371,7 +538,6 @@ async function loadInner(autoSync, manual = false) {
     }
   } catch (err) {
     if (hasCachedServerTx) {
-      // Offline / weak signal: keep user's real cached ledger instead of wiping with fake demo data!
       demoMode = false;
       $("modeLabel").textContent = "離線模式（顯示上次同步帳目）";
       setStatus("目前離線，新記帳會先存本機並於連線後自動補同步");
@@ -381,6 +547,7 @@ async function loadInner(autoSync, manual = false) {
       $("modeLabel").textContent = "連線失敗（顯示示範資料）";
       setStatus("載入失敗：" + err.message);
     }
+    renderMemberBar();
     renderAll();
   } finally {
     if (!gmailSyncPromise) { syncBtn.disabled = false; syncBtn.textContent = "立即同步"; }
@@ -389,10 +556,12 @@ async function loadInner(autoSync, manual = false) {
 
 // ---------- 1. 總覽 (Home) ----------
 function monthStats(month, includeTravel) {
-  const rows = monthTx(month, includeTravel);
+  const scope = normalizeViewScope();
+  const rows = monthTx(month, includeTravel, scope);
   const income = sum(rows.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
   const expense = sum(rows.filter((t) => t.countsAsExpense));
-  const budgetTotal = Object.values(store.budgets || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+  const activeBudgets = effectiveBudgets(scope);
+  const budgetTotal = Object.values(activeBudgets).reduce((s, v) => s + (Number(v) || 0), 0);
   const net = income - expense;
   const curMonth = monthStr();
   const daysInMonth = new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate();
@@ -413,7 +582,7 @@ function cardExpiryState(card) {
 }
 function monthSpendByCard(month) {
   const spend = {};
-  for (const tx of monthTx(month, true)) {
+  for (const tx of monthTx(month, true, "all")) {
     if (!tx.countsAsExpense) continue;
     const card = findTxCard(tx);
     if (card) spend[card.id] = (spend[card.id] || 0) + (tx.signedAmount || 0);
@@ -421,24 +590,26 @@ function monthSpendByCard(month) {
   return spend;
 }
 function renderAlerts(month) {
+  const scope = normalizeViewScope();
   const alerts = [];
-  const rows = monthTx(month, true).filter((t) => t.countsAsExpense);
+  const rows = monthTx(month, true, scope).filter((t) => t.countsAsExpense);
   const bySub = groupSum(rows, (t) => t.subCategory);
-  for (const [sub, budget] of Object.entries(store.budgets || {})) {
+  const activeBudgets = effectiveBudgets(scope);
+  for (const [sub, budget] of Object.entries(activeBudgets)) {
     if (!budget) continue;
     const spent = Math.max(0, bySub[sub] || 0);
     const st = budgetStatus(spent, Number(budget));
     if (st.level === "red") alerts.push(["red", `預算超支：${sub} 已用 ${Math.round(st.pct)}%（${money(spent)} / ${money(budget)}）`]);
     else if (st.level === "yellow") alerts.push(["yellow", `預算提醒：${sub} 已用 ${Math.round(st.pct)}%（${money(spent)} / ${money(budget)}）`]);
   }
-  const fixedOf = (m) => groupSum(monthTx(m, true).filter((t) => t.countsAsExpense && (t.isFixed || t.mainCategory === "固定支出")), (t) => t.merchant);
+  const fixedOf = (m) => groupSum(monthTx(m, true, scope).filter((t) => t.countsAsExpense && (t.isFixed || t.mainCategory === "固定支出")), (t) => t.merchant);
   for (const a of fixedExpenseAlerts(
     Object.entries(fixedOf(month)).map(([name, amount]) => ({ name, amount })),
     Object.entries(fixedOf(shiftMonth(month, -1))).map(([name, amount]) => ({ name, amount }))
   )) alerts.push(["yellow", `固定支出上漲：${a.name} ${money(a.previousAmount)} → ${money(a.amount)}（+${Math.round(a.increasePct)}%）`]);
 
   const spend = monthSpendByCard(month);
-  for (const card of store.cards) {
+  for (const card of visibleCards(scope)) {
     const exp = cardExpiryState(card);
     if (exp === "expired") alerts.push(["red", `卡片已到期：${card.name}，請改綁訂閱`]);
     else if (exp === "soon") alerts.push(["yellow", `卡片將到期：${card.name}（${card.expiry}）`]);
@@ -451,7 +622,7 @@ function renderAlerts(month) {
     }
   }
   const today = todayStr();
-  for (const f of store.fixedItems || []) {
+  for (const f of visibleFixedItems(scope)) {
     if (f.nextDue && f.nextDue >= today) {
       const days = Math.round((new Date(f.nextDue + "T00:00:00Z") - new Date(today + "T00:00:00Z")) / 86400000);
       if (days <= 7) alerts.push(["info", `即將扣款：${f.name} ${money(f.amount)}（${days ? days + " 天後" : "今天"}）`]);
@@ -461,12 +632,13 @@ function renderAlerts(month) {
 }
 
 function renderInvoiceLottery() {
+  const scope = normalizeViewScope();
   const info = invoiceLotteryInfo(todayStr());
   const fmtDate = (d) => `${d.slice(0, 4)}/${Number(d.slice(5, 7))}/${Number(d.slice(8, 10))}`;
   const countIn = (p) => {
     const set = new Set();
     for (const t of allTx()) {
-      if (t.invoiceNo && t.date >= p.periodStart && t.date <= p.periodEnd) set.add(t.invoiceNo);
+      if (inScope(t, scope) && t.invoiceNo && t.date >= p.periodStart && t.date <= p.periodEnd) set.add(t.invoiceNo);
     }
     return set.size;
   };
@@ -482,10 +654,13 @@ function renderInvoiceLottery() {
 }
 
 function renderHome() {
+  const scope = normalizeViewScope();
+  const multi = isMultiMember();
   const month = $("monthInput").value || monthStr();
   const includeTravel = $("includeTravel").checked;
   const s = monthStats(month, includeTravel);
 
+  $("heroLabel").textContent = !multi ? "本月支出" : (scope === "all" ? "家庭本月支出" : `${memberName(scope)}・本月支出`);
   $("heroExpense").textContent = money(s.expense);
   $("kpis").innerHTML = [
     ["本月收入", money(s.income)],
@@ -499,31 +674,33 @@ function renderHome() {
     const pct = Math.max(0, Math.min(100, Math.round(st.pct)));
     const dailyTxt = s.dailySuggest != null ? `・每日建議可花 ${money(s.dailySuggest)}` : "";
     hb.hidden = false;
-    hb.innerHTML = `<div class="barRow"><span>總預算剩餘 ${money(s.remainingBudget)}${escapeHtml(dailyTxt)}</span><span>${Math.round(st.pct)}%</span></div><div class="bar"><i class="${st.level}" style="width:${pct}%"></i></div>`;
+    hb.innerHTML = `<div class="barRow"><span>預算剩餘 ${money(s.remainingBudget)}${escapeHtml(dailyTxt)}</span><span>${Math.round(st.pct)}%</span></div><div class="bar"><i class="${st.level}" style="width:${pct}%"></i></div>`;
   } else {
     hb.hidden = true;
   }
 
-  // 待確認置頂顯示
-  const review = allTx().filter((t) => t.needsReview);
+  const review = allTx().filter((t) => t.needsReview && inScope(t, scope));
   const junkCount = review.filter((t) => !t.amount || t.amount <= 0).length;
   $("reviewCard").hidden = review.length === 0;
   const junkBtn = $("clearJunkReviewBtn");
   junkBtn.hidden = junkCount === 0;
   if (junkCount > 0) junkBtn.textContent = `一鍵清除缺金額通知 (${junkCount})`;
-  $("reviewList").innerHTML = review.map((tx) => `
-    <li><div class="txTop"><span class="txTitle">${escapeHtml(tx.merchant || "待確認商家")} ${tx.amount ? money(tx.signedAmount != null ? tx.signedAmount : tx.amount) : "（缺金額）"}</span>
+  $("reviewList").innerHTML = review.map((tx) => {
+    const mTag = multi && scope === "all" ? `<span class="memberBadge">${escapeHtml(memberName(txMemberId(tx)))}</span>` : "";
+    return `<li><div class="txTop"><span class="txTitle">${mTag}${escapeHtml(tx.merchant || "待確認商家")} ${tx.amount ? money(tx.signedAmount != null ? tx.signedAmount : tx.amount) : "（缺金額）"}</span>
     <span class="txActions"><button type="button" class="small ghost" data-edit="${escapeHtml(tx.id)}">編輯</button>
     <button type="button" class="small" data-confirm="${escapeHtml(tx.id)}">確認</button>
     <button type="button" class="small danger" data-delete="${escapeHtml(tx.id)}">刪除</button></span></div>
-    <div class="txMeta">${escapeHtml(cardName(tx))}・${escapeHtml(tx.subCategory)}・${escapeHtml(tx.date)}</div></li>`).join("");
+    <div class="txMeta">${escapeHtml(cardName(tx))}・${escapeHtml(tx.subCategory)}・${escapeHtml(tx.date)}</div></li>`;
+  }).join("");
 
   renderAlerts(month);
   renderInvoiceLottery();
 
-  const rows = monthTx(month, includeTravel).filter((t) => t.countsAsExpense);
+  const rows = monthTx(month, includeTravel, scope).filter((t) => t.countsAsExpense);
   const bySub = groupSum(rows, (t) => t.subCategory);
-  const budgetEntries = Object.entries(store.budgets || {}).filter(([, v]) => Number(v) > 0);
+  const activeBudgets = effectiveBudgets(scope);
+  const budgetEntries = Object.entries(activeBudgets).filter(([, v]) => Number(v) > 0);
   $("budgetBarsCard").hidden = budgetEntries.length === 0;
   if (budgetEntries.length) {
     $("budgetBars").innerHTML = budgetEntries.map(([sub, budget]) => {
@@ -543,8 +720,14 @@ function renderHome() {
       `<div class="barRow"><span>${escapeHtml(k)}</span><span>${money(v)}（${Math.round(v / denom * 100)}%）</span></div><div class="bar"><i style="width:${Math.max(0, Math.min(100, v / denom * 100))}%"></i></div>`).join("");
   };
   const mainHtml = share(byMain);
+  let memberHtml = "";
+  if (multi && scope === "all" && rows.length) {
+    const byMember = groupSum(rows, (t) => memberName(txMemberId(t)));
+    const mBars = share(byMember);
+    if (mBars) memberHtml = `<h3>家庭成員支出佔比</h3>${mBars}<h3>分類結構</h3>`;
+  }
   $("structure").innerHTML = mainHtml
-    ? `${mainHtml}<h3>支付方式佔比</h3>${share(byCard)}`
+    ? `${memberHtml}${mainHtml}<h3>支付方式佔比</h3>${share(byCard)}`
     : `<p class="muted smallText">本月尚無支出紀錄。</p>`;
 
   const fixed = sum(rows.filter((t) => t.mainCategory === "固定支出" || t.isFixed));
@@ -645,13 +828,13 @@ function applyTypeSelection(type) {
 }
 function fillCardSelects() {
   const keep = ["fCard", "fxCard", "qCard", "batchCard"].map((id) => $(id).value);
-  const cardItems = store.cards.map((c) => [c.id, c.name]);
+  const cardItems = store.cards.map((c) => [c.id, isMultiMember() && c.member && c.member !== "shared" ? `${c.name}（${memberName(c.member)}）` : c.name]);
   const opts = `<option value="">不指定</option>` + options(cardItems);
   $("fCard").innerHTML = opts;
   $("fxCard").innerHTML = opts;
   $("batchCard").innerHTML = `<option value="">改信用卡（不更改）</option><option value="__clear__">清除信用卡綁定</option>` + options(cardItems);
   $("qCard").innerHTML = `<option value="">全部</option>` +
-    options(store.cards.map((c) => ["card:" + c.id, c.name])) +
+    options(cardItems.map(([id, label]) => ["card:" + id, label])) +
     options(Object.entries(PAYMENT_LABELS).map(([v, l]) => ["pay:" + v, l]));
   ["fCard", "fxCard", "qCard", "batchCard"].forEach((id, i) => { $(id).value = keep[i]; });
   $("projectNames").innerHTML = store.projects.map((p) => `<option value="${escapeHtml(p.name)}">`).join("");
@@ -665,6 +848,10 @@ function resetForm() {
   updateSubSelect("餐飲美食");
   $("fPayment").value = store.usualPayment || "cash";
   $("fCurrency").value = "TWD";
+  const scope = normalizeViewScope();
+  const activeWriter = scope !== "all" ? scope : getMyMemberId();
+  if ($("entryMember")) $("entryMember").value = activeWriter;
+  if ($("fMember")) $("fMember").value = activeWriter;
   $("formTitle").textContent = "手動記一筆";
   $("instHint").textContent = "";
   $("advDrawer").open = false;
@@ -679,6 +866,7 @@ function fillForm(tx) {
   updateSubSelect(tx.subCategory);
   $("fPayment").value = tx.paymentMethod;
   $("fCard").value = tx.cardId || "";
+  $("fMember").value = txMemberId(tx);
   $("fProject").value = tx.project || "";
   $("fNote").value = tx.note || "";
   const isForeign = tx.currency && tx.currency !== "TWD";
@@ -722,6 +910,7 @@ function formTx() {
     type, mainCategory: $("fMain").value, subCategory: $("fSub").value,
     paymentMethod: $("fPayment").value, cardId,
     cardLast4: card && card.last4 ? card.last4 : "",
+    member: $("fMember").value || $("entryMember").value || getMyMemberId(),
     project: $("fProject").value.trim(), note: $("fNote").value.trim(),
     currency, originalAmount: isForeign ? original : amount, fxRate: fx,
     isFixed: $("fFixed").checked,
@@ -757,6 +946,7 @@ function updateFilterBadge() {
   $("filterSummary").textContent = count ? `進階篩選（已套用 ${count} 項）・匯出 CSV` : "進階篩選・匯出 CSV";
 }
 function filteredTx(ignoreMonth = false) {
+  const scope = normalizeViewScope();
   const yr = listYear();
   const mo = $("qMonthSelect").value;
   const kw = $("qKeyword").value.trim().toLowerCase();
@@ -764,15 +954,15 @@ function filteredTx(ignoreMonth = false) {
   const cardSel = $("qCard").value;
   const currency = $("qCurrency").value;
   const project = $("qProject").value.trim();
-  const pool = !ignoreMonth && mo ? (allTx(), txByMonth.get(`${yr}-${mo}`) || []) : yearTx(yr);
-  if (!kw && !cat && !cardSel && !currency && !project) return pool;
-  return pool.filter((tx) => {
+  const basePool = !ignoreMonth && mo ? (allTx(), txByMonth.get(`${yr}-${mo}`) || []) : (allTx(), txByYear.get(String(yr)) || []);
+  return basePool.filter((tx) => {
+    if (!inScope(tx, scope)) return false;
     if (cat && tx.subCategory !== cat) return false;
     if (currency && tx.currency !== currency) return false;
     if (project && !(tx.project || "").includes(project)) return false;
     if (cardSel.startsWith("card:") && !txMatchesCard(tx, cardSel.slice(5))) return false;
     if (cardSel.startsWith("pay:") && tx.paymentMethod !== cardSel.slice(4)) return false;
-    if (kw && !`${tx.merchant} ${tx.note} ${(tx.items || []).join(" ")} ${tx.project}`.toLowerCase().includes(kw)) return false;
+    if (kw && !`${tx.merchant} ${tx.note} ${(tx.items || []).join(" ")} ${tx.project} ${memberName(txMemberId(tx))}`.toLowerCase().includes(kw)) return false;
     return true;
   });
 }
@@ -812,11 +1002,14 @@ function renderMonthChart() {
     </button>`;
   }).join("");
   const yearTotal = totals.reduce((a, v) => a + v, 0);
+  const scopePrefix = isMultiMember() ? (normalizeViewScope() === "all" ? "家庭 " : `${memberName(normalizeViewScope())} `) : "";
   $("monthChartSummary").textContent = selectedMonth
-    ? `${Number(selectedMonth)} 月支出 ${money(totals[Number(selectedMonth) - 1])}（全年 ${money(yearTotal)}，再點同月可看全年）`
-    : `${year} 全年支出 ${money(yearTotal)}（點選月份柱狀圖可篩選單月）`;
+    ? `${scopePrefix}${Number(selectedMonth)} 月支出 ${money(totals[Number(selectedMonth) - 1])}（全年 ${money(yearTotal)}，再點同月可看全年）`
+    : `${scopePrefix}${year} 全年支出 ${money(yearTotal)}（點選月份柱狀圖可篩選單月）`;
 }
 function renderList() {
+  const scope = normalizeViewScope();
+  const showMemberBadge = isMultiMember() && scope === "all";
   fillYearSelect();
   updateFilterBadge();
   renderMonthChart();
@@ -838,6 +1031,7 @@ function renderList() {
       const absMoney = money(Math.abs(tx.signedAmount != null ? tx.signedAmount : tx.amount || 0));
       const amtCls = tx.type === "income" ? "amt-inc" : tx.type === "refund" ? "amt-ref" : tx.type === "fund" ? "amt-fund" : "";
       const amtTxt = tx.type === "refund" ? `-${absMoney}` : tx.type === "income" ? `+${absMoney}` : absMoney;
+      const mBadge = showMemberBadge ? `<span class="memberBadge">${escapeHtml(memberName(txMemberId(tx)))}</span>` : "";
       const tags = [
         tx.type === "refund" ? "退款" : tx.type === "fund" ? "資金流動" : tx.subCategory,
         tx.project ? `專案:${tx.project}` : "",
@@ -850,7 +1044,7 @@ function renderList() {
         <input type="checkbox" class="txCheck" value="${escapeHtml(tx.id)}" aria-label="勾選 ${escapeHtml(tx.merchant || "紀錄")}"${selectedTxIds.has(tx.id) ? " checked" : ""}>
         <div class="txMain">
           <div class="txTop"><span class="txTitle">${escapeHtml(tx.merchant || "待確認商家")}</span><span class="${amtCls}">${amtTxt}</span></div>
-          <div class="txMeta"><span class="badge">${escapeHtml(cardName(tx))}</span>${escapeHtml(tags)}${escapeHtml(fx)}</div>
+          <div class="txMeta">${mBadge}<span class="badge">${escapeHtml(cardName(tx))}</span>${escapeHtml(tags)}${escapeHtml(fx)}</div>
         </div>
         <div class="txActions">
           <button type="button" class="small ghost" data-edit="${escapeHtml(tx.id)}">編輯</button>
@@ -864,10 +1058,11 @@ function renderList() {
 
 function exportCsv() {
   const rows = filteredTx();
-  const head = ["日期", "類型", "主分類", "子分類", "名稱", "金額台幣", "支付方式", "卡片", "專案", "幣別", "原幣金額", "匯率", "備註", "固定", "分期"];
+  const head = ["日期", "成員", "類型", "主分類", "子分類", "名稱", "金額台幣", "支付方式", "卡片", "專案", "幣別", "原幣金額", "匯率", "備註", "固定", "分期"];
   const esc = (v) => `"${String(v == null ? "" : v).replace(/"/g, '""')}"`;
   const lines = [head.map(esc).join(",")].concat(rows.map((tx) => [
     tx.date,
+    memberName(txMemberId(tx)),
     tx.type === "refund" ? "退款" : tx.type === "income" ? "收入" : tx.type === "fund" ? "資金流動" : "支出",
     tx.mainCategory, tx.subCategory, tx.merchant, tx.signedAmount,
     PAYMENT_LABELS[tx.paymentMethod] || tx.paymentMethod, cardName(tx), tx.project,
@@ -885,14 +1080,18 @@ function exportCsv() {
 // ---------- 4. 規劃（卡片 / 預算 / 旅遊 / 年度） ----------
 function renderCards() {
   fillCardSelects();
-  $("cardList").innerHTML = store.cards.length ? store.cards.map((card) => {
+  renderMemberBar();
+  const cards = visibleCards();
+  const multi = isMultiMember();
+  $("cardList").innerHTML = cards.length ? cards.map((card) => {
     const exp = cardExpiryState(card);
+    const holderTag = multi ? `<span class="memberBadge">${escapeHtml(memberName(card.member || "shared"))}</span>` : "";
     const bindings = (card.bindings || []).map((b, i) => `
       <div class="binding"><span>${escapeHtml(b.service)}（${escapeHtml(b.mode)}・${escapeHtml(b.status)}）</span>
       <span><button type="button" class="small ghost" data-binding-status="${escapeHtml(card.id)}:${i}">狀態</button>
       <button type="button" class="small danger" data-binding-delete="${escapeHtml(card.id)}:${i}">移除</button></span></div>`).join("");
     return `<section class="card">
-      <div class="txTop"><span>${escapeHtml(card.name)}${card.last4 ? ` (${escapeHtml(card.last4)})` : ""}</span>
+      <div class="txTop"><span>${holderTag}${escapeHtml(card.name)}${card.last4 ? ` (${escapeHtml(card.last4)})` : ""}</span>
       <span class="badge">${card.status === "disabled" ? "停用" : "使用中"}${exp === "expired" ? "・已到期" : exp === "soon" ? "・將到期" : ""}</span></div>
       <p class="muted smallText">一般 ${card.rateGeneral || 0}%・通路 ${card.rateChannel || 0}%（${escapeHtml(card.channelKeys || "無")}）・海外 ${card.rateOverseas || 0}%（手續費 ${card.overseasFee || 0}%）・上限 ${card.rewardCap ? money(card.rewardCap) : "無"}<br>結帳日 ${card.statementDay || "—"}・繳款日 ${card.dueDay || "—"}・效期 ${escapeHtml(card.expiry || "—")}</p>
       ${bindings ? `<div>${bindings}</div>` : ""}
@@ -906,13 +1105,13 @@ function renderCards() {
         <button type="button" class="small danger" data-card-delete="${escapeHtml(card.id)}">刪除</button>
       </div>
     </section>`;
-  }).join("") : `<section class="card"><p class="muted">尚未新增卡片，點上方「＋ 新增信用卡」開始建立。</p></section>`;
+  }).join("") : `<section class="card"><p class="muted">目前視角尚無卡片，點上方「＋ 新增信用卡」開始建立。</p></section>`;
 }
 function recommend() {
   const amount = Number($("recAmount").value) || 0;
   const channel = $("recChannel").value.trim();
   const overseas = $("recOverseas").checked;
-  const cardsForRec = store.cards.map((c) => {
+  const cardsForRec = visibleCards().map((c) => {
     const rates = { general: c.rateGeneral, overseas: c.rateOverseas };
     if (channel && c.rateChannel && (c.channelKeys || "").split(/[,，]/).map((s) => s.trim()).filter(Boolean).some((k) => channel.includes(k) || k.includes(channel))) rates[channel] = c.rateChannel;
     return Object.assign({}, c, { rates });
@@ -930,16 +1129,31 @@ function recommend() {
 }
 
 function renderBudgets() {
+  renderMemberBar();
+  const scope = normalizeViewScope();
+  const multi = isMultiMember();
+  $("budgetScopeTitle").textContent = !multi
+    ? "月度分類預算"
+    : (scope === "all" ? "家庭共同月度預算" : `${memberName(scope)} 的個人月預算`);
+  $("budgetScopeHint").textContent = multi
+    ? "可透過頂部切換「家庭合計」或「各別成員」分別設定專屬月預算（80% 提醒、100% 警示）。"
+    : "達 80% 提醒、100% 警示；留空代表不設限。";
+
+  const targetMap = (!multi || scope === "all") ? (store.budgets || {}) : ((store.memberBudgets && store.memberBudgets[scope]) || {});
   const subs = Object.keys(CATEGORY_GROUPS).filter((m) => m !== "收入" && m !== "資金流動").flatMap((m) => CATEGORY_GROUPS[m]);
   $("budgetForm").innerHTML = `<div class="grid2 drawerGrid">` + subs.map((sub) =>
-    `<label>${escapeHtml(sub)}<input type="number" min="0" step="1" data-budget="${escapeHtml(sub)}" value="${store.budgets[sub] || ""}" placeholder="未設限"></label>`).join("") + `</div>`;
+    `<label>${escapeHtml(sub)}<input type="number" min="0" step="1" data-budget="${escapeHtml(sub)}" value="${targetMap[sub] || ""}" placeholder="未設限"></label>`).join("") + `</div>`;
+
+  const fxItems = visibleFixedItems(scope);
   const monthly = (f) => f.cycle === "bimonthly" ? f.amount / 2 : f.cycle === "yearly" ? f.amount / 12 : f.amount;
-  const totalMonthly = (store.fixedItems || []).reduce((s, f) => s + monthly(f), 0);
-  $("fixedList").innerHTML = `<p class="muted smallText">月均固定支出合計約 ${money(totalMonthly)}</p>` +
-    ((store.fixedItems || []).map((f) => `
-    <div class="binding"><span><strong>${escapeHtml(f.name)}</strong> ${money(f.amount)}／${f.cycle === "bimonthly" ? "雙月" : f.cycle === "yearly" ? "年" : "月"}${f.nextDue ? "・下次 " + escapeHtml(f.nextDue) : ""}</span>
-    <span><button type="button" class="small ghost" data-fixed-edit="${escapeHtml(f.id)}">編輯</button>
-    <button type="button" class="small danger" data-fixed-delete="${escapeHtml(f.id)}">刪除</button></span></div>`).join("") || "");
+  const totalMonthly = fxItems.reduce((s, f) => s + monthly(f), 0);
+  $("fixedList").innerHTML = `<p class="muted smallText">目前視角月均固定支出合計約 ${money(totalMonthly)}</p>` +
+    (fxItems.map((f) => {
+      const mTag = multi ? `<span class="memberBadge">${escapeHtml(memberName(f.member || "shared"))}</span>` : "";
+      return `<div class="binding"><span>${mTag}<strong>${escapeHtml(f.name)}</strong> ${money(f.amount)}／${f.cycle === "bimonthly" ? "雙月" : f.cycle === "yearly" ? "年" : "月"}${f.nextDue ? "・下次 " + escapeHtml(f.nextDue) : ""}</span>
+      <span><button type="button" class="small ghost" data-fixed-edit="${escapeHtml(f.id)}">編輯</button>
+      <button type="button" class="small danger" data-fixed-delete="${escapeHtml(f.id)}">刪除</button></span></div>`;
+    }).join("") || "");
 }
 
 function travelBucket(tx) {
@@ -952,9 +1166,10 @@ function travelBucket(tx) {
 }
 function renderProjects() {
   fillCardSelects();
+  const scope = normalizeViewScope();
   const all = allTx();
   $("projectList").innerHTML = store.projects.length ? store.projects.map((p) => {
-    const rows = all.filter((t) => t.project === p.name && t.countsAsExpense);
+    const rows = all.filter((t) => t.project === p.name && t.countsAsExpense && inScope(t, scope));
     const actual = sum(rows);
     const byCat = {}, byDay = {};
     for (const t of rows) {
@@ -978,8 +1193,9 @@ function renderProjects() {
 }
 
 function renderAnnual() {
+  const scope = normalizeViewScope();
   const year = String($("yearInput").value || todayStr().slice(0, 4));
-  const rows = yearTx(year);
+  const rows = yearTx(year, scope);
   const income = sum(rows.filter((t) => t.type === "income"), (t) => Math.abs(t.signedAmount || 0));
   const expRows = rows.filter((t) => t.countsAsExpense);
   const expense = sum(expRows);
@@ -1005,7 +1221,7 @@ function renderAnnual() {
     .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 5);
   $("annualTop").innerHTML = top.length ? top.map(([sub, v], i) =>
     `<div class="barRow"><span>${i + 1}. ${escapeHtml(sub)}</span><span>${money(v)}</span></div>`).join("") : `<p class="muted smallText">本年度尚無支出。</p>`;
-  const cardRows = store.cards.map((card) => {
+  const cardRows = visibleCards(scope).map((card) => {
     const spend = expRows.filter((t) => txMatchesCard(t, card.id)).reduce((s, t) => s + (t.signedAmount || 0), 0);
     const reward = Math.max(0, spend) * (Number(card.rateGeneral) || 0) / 100;
     return `<tr><td>${escapeHtml(card.name)}</td><td>${money(spend)}</td><td>${money(reward)}</td></tr>`;
@@ -1014,12 +1230,132 @@ function renderAnnual() {
 }
 
 function renderTemplates() {
+  renderMemberBar();
   $("templates").innerHTML = (store.templates || []).map((t, i) =>
     `<span class="chipItem"><button type="button" data-template="${i}">${escapeHtml(t.merchant)} ${money(t.amount)}</button><button type="button" class="chipDel" data-template-del="${i}" aria-label="刪除範本">×</button></span>`).join("");
 }
 
+// ---------- 5. 設定：家庭成員管理 & 家人專屬 Gmail 自動同步腳本產生器 ----------
+function buildFamilyGmailScript(member) {
+  const ep = settings.endpoint || "請貼上家庭帳本的_Apps_Script_網址";
+  const tk = settings.token || "請貼上家庭帳本的_API_TOKEN";
+  return `// 家庭記帳本 — 【${member.name}】專屬 Gmail 自動同步小幫手
+// 使用方式：
+// 1. 用【${member.name}】自己的 Google 帳號打開 https://script.google.com 新增專案，全選貼上這段程式碼並按儲存。
+// 2. 上方函式下拉選單選「install」，按一次「執行」並允許 Gmail 唯讀授權，即完成每小時自動同步！
+
+var FAMILY_ENDPOINT = ${JSON.stringify(ep)};
+var API_TOKEN = ${JSON.stringify(tk)};
+var MEMBER_NAME = ${JSON.stringify(member.name)};
+
+function install() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === "syncMyGmail") ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger("syncMyGmail").timeBased().everyHours(1).create();
+  return syncMyGmail();
+}
+
+function syncMyGmail() {
+  var props = PropertiesService.getScriptProperties();
+  var seenList = [];
+  try { seenList = JSON.parse(props.getProperty("SEEN_IDS") || "[]"); } catch (e) { seenList = []; }
+  var seen = {};
+  seenList.forEach(function (id) { seen[id] = true; });
+
+  var query = 'newer_than:3d (消費 OR 扣款 OR 付款 OR 刷卡 OR 轉帳 OR 匯款 OR 發票 OR 載具 OR "LINE Pay" OR 街口 OR 全支付) -subject:("登入通知" OR "登入提醒" OR "登入成功" OR "驗證碼" OR "維護公告" OR "電子對帳單")';
+  var threads = GmailApp.search(query, 0, 25);
+  if (!threads.length) return "no threads";
+  var cutoff = Date.now() - 4 * 86400000;
+  var msgsByThread = GmailApp.getMessagesForThreads(threads);
+  var inputs = [];
+  var newlySeen = [];
+
+  msgsByThread.forEach(function (msgs) {
+    msgs.forEach(function (m) {
+      var extId = "gmail:" + MEMBER_NAME + ":" + m.getId();
+      if (seen[extId]) return;
+      var d = m.getDate();
+      if (d && d.getTime() < cutoff) return;
+      var subj = String(m.getSubject() || "");
+      var iso = d ? d.toISOString() : new Date().toISOString();
+      var handled = false;
+      m.getAttachments().forEach(function (att) {
+        var n = String(att.getName() || "").toLowerCase();
+        var texts = [];
+        if (/\\.(csv|txt)$/.test(n)) texts.push(att.getDataAsString("UTF-8"));
+        else if (/\\.zip$/.test(n)) {
+          try {
+            Utilities.unzip(att.copyBlob()).forEach(function (b) {
+              if (/\\.(csv|txt)$/i.test(String(b.getName() || ""))) texts.push(b.getDataAsString("UTF-8"));
+            });
+          } catch (e) {}
+        }
+        texts.forEach(function (csv, idx) {
+          String(csv || "").split(/\\r?\\n/).forEach(function (line, li) {
+            if (!/[A-Z]{2}[0-9]{8}/i.test(line)) return;
+            inputs.push({ source: "einvoice", member: MEMBER_NAME, externalId: extId + ":" + idx + ":" + li, receivedAt: iso, text: line });
+            handled = true;
+          });
+        });
+      });
+      if (!handled) {
+        inputs.push({
+          source: "gmail", member: MEMBER_NAME, externalId: extId,
+          receivedAt: iso, occurredAt: iso, title: subj,
+          text: String(m.getPlainBody() || "").slice(0, 4000),
+        });
+      }
+      newlySeen.push(extId);
+    });
+  });
+
+  if (!inputs.length) return "nothing new";
+  var res = UrlFetchApp.fetch(FAMILY_ENDPOINT, {
+    method: "post",
+    contentType: "text/plain;charset=utf-8",
+    payload: JSON.stringify({ token: API_TOKEN, action: "ingestBatch", member: MEMBER_NAME, inputs: inputs }),
+    muteHttpExceptions: true,
+  });
+  var body = JSON.parse(res.getContentText() || "{}");
+  if (body && body.ok) {
+    var mergedSeen = seenList.concat(newlySeen).slice(-800);
+    props.setProperty("SEEN_IDS", JSON.stringify(mergedSeen));
+  }
+  return body;
+}
+`;
+}
+
+function renderSettings() {
+  ensureMembers();
+  const myId = getMyMemberId();
+  $("memberList").innerHTML = store.members.map((m) => {
+    const isMe = m.id === myId;
+    const isPrimary = m.id === store.defaultMember;
+    return `<div class="memberRow">
+      <div>
+        <strong>${escapeHtml(m.name)}</strong>
+        ${isMe ? `<span class="memberBadge">📱 這台手機本人</span>` : ""}
+        ${isPrimary ? `<span class="badge">主信箱預設</span>` : ""}
+        ${m.email ? `<div class="muted smallText">${escapeHtml(m.email)}</div>` : ""}
+      </div>
+      <div class="txActions">
+        ${!isMe ? `<button type="button" class="small" data-member-me="${escapeHtml(m.id)}">設為此手機本人</button>` : ""}
+        <button type="button" class="small ghost" data-member-script="${escapeHtml(m.id)}">複製 Gmail 腳本</button>
+        <button type="button" class="small ghost" data-member-edit="${escapeHtml(m.id)}">編輯</button>
+        ${store.members.length > 1 ? `<button type="button" class="small danger" data-member-delete="${escapeHtml(m.id)}">刪</button>` : ""}
+      </div>
+    </div>`;
+  }).join("");
+}
+
 // ---------- Navigation & Tab Lifecycle ----------
-const RENDERERS = { home: renderHome, entry: renderTemplates, list: renderList, cards: renderCards, budget: renderBudgets, travel: renderProjects, annual: renderAnnual };
+const RENDERERS = {
+  home: renderHome, entry: renderTemplates, list: renderList,
+  cards: renderCards, budget: renderBudgets, travel: renderProjects,
+  annual: renderAnnual, settings: renderSettings,
+};
 let activeTab = "home";
 let lastPlanTab = "cards";
 
@@ -1078,7 +1414,11 @@ $("fFx").addEventListener("input", () => $("fOriginal").dispatchEvent(new Event(
 async function quickAdd() {
   const text = $("quickText").value.trim();
   if (!text) return;
-  const parsed = parseQuickEntry(text, { usualPaymentMethod: store.usualPayment || "cash", cards: store.cards });
+  const writerId = $("entryMember").value || getMyMemberId();
+  const parsed = parseQuickEntry(text, {
+    usualPaymentMethod: store.usualPayment || "cash",
+    cards: visibleCards(writerId),
+  });
   if (!parsed || !parsed.amount) {
     if (parsed && parsed.currency !== "TWD" && parsed.originalAmount) {
       resetForm();
@@ -1087,6 +1427,7 @@ async function quickAdd() {
       $("fOriginal").value = parsed.originalAmount;
       $("fPayment").value = parsed.paymentMethod || store.usualPayment || "cash";
       $("fCard").value = parsed.cardId || "";
+      $("fMember").value = writerId;
       $("fNote").value = parsed.note || "";
       $("advDrawer").open = true;
       setQuickStatus(`請在下方補上 ${parsed.currency} 匯率後儲存（或寫「拉麵 1200 JPY 0.21」）`);
@@ -1099,6 +1440,7 @@ async function quickAdd() {
   const isRefund = parsed.type === "refund";
   const saved = await saveTx(normalizeTx(Object.assign({}, parsed, {
     id: uid(),
+    member: writerId,
     occurredAt: todayStr() + "T12:00:00+08:00",
     signedAmount: isRefund ? -parsed.amount : parsed.amount,
     kind: isRefund ? "refund" : parsed.type === "income" ? "income" : parsed.type === "fund" ? "transfer" : "expense",
@@ -1107,7 +1449,8 @@ async function quickAdd() {
   $("quickText").value = "";
   $("receiptName").textContent = "";
   setQuickStatus("");
-  showToast(`已記帳：${saved.merchant} ${money(saved.signedAmount)}`);
+  const who = isMultiMember() ? `${memberName(writerId)}・` : "";
+  showToast(`已記帳：${who}${saved.merchant} ${money(saved.signedAmount)}`);
 }
 $("quickBtn").addEventListener("click", quickAdd);
 $("quickText").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); quickAdd(); } });
@@ -1121,16 +1464,18 @@ $("txForm").addEventListener("submit", async (e) => {
 });
 $("resetFormBtn").addEventListener("click", () => { resetForm(); setQuickStatus(""); });
 $("copyLastBtn").addEventListener("click", () => {
-  const last = allTx()[0];
+  const scope = normalizeViewScope();
+  const last = allTx().find((t) => inScope(t, scope)) || allTx()[0];
   if (last) fillForm(Object.assign({}, last, { id: "", date: todayStr(), occurredAt: "" }));
   else showToast("尚無上一筆紀錄");
 });
 $("saveTemplateBtn").addEventListener("click", () => {
   let tx = null;
   const quickRaw = $("quickText").value.trim();
+  const writerId = $("entryMember").value || getMyMemberId();
   if (quickRaw) {
-    const parsed = parseQuickEntry(quickRaw, { usualPaymentMethod: store.usualPayment || "cash", cards: store.cards });
-    if (parsed && parsed.amount) tx = normalizeTx(Object.assign({}, parsed, { id: "", date: todayStr() }));
+    const parsed = parseQuickEntry(quickRaw, { usualPaymentMethod: store.usualPayment || "cash", cards: visibleCards(writerId) });
+    if (parsed && parsed.amount) tx = normalizeTx(Object.assign({}, parsed, { id: "", date: todayStr(), member: writerId }));
   }
   if (!tx) tx = formTx();
   if (!tx.merchant || !tx.amount) { setQuickStatus("請先輸入像「拿鐵 120」或填寫下方金額與名稱"); return; }
@@ -1149,7 +1494,8 @@ $("templates").addEventListener("click", async (e) => {
   if (!btn) return;
   const t = store.templates[Number(btn.dataset.template)];
   if (!t) return;
-  const saved = await saveTx(Object.assign({}, t, { id: uid(), occurredAt: todayStr() + "T12:00:00+08:00", date: todayStr() }));
+  const writerId = $("entryMember").value || getMyMemberId();
+  const saved = await saveTx(Object.assign({}, t, { id: uid(), member: writerId, occurredAt: todayStr() + "T12:00:00+08:00", date: todayStr() }));
   showToast(`已加入：${saved.merchant} ${money(saved.signedAmount)}`);
 });
 $("voiceBtn").addEventListener("click", () => {
@@ -1187,7 +1533,6 @@ $("dailyList").addEventListener("change", (e) => {
   if (check.checked) selectedTxIds.add(check.value); else selectedTxIds.delete(check.value);
   updateBatchBar();
 });
-// Zero-rerender 1-click Select All / Invert / Clear
 function syncVisibleCheckboxes() {
   document.querySelectorAll("#dailyList .txCheck").forEach((el) => {
     el.checked = selectedTxIds.has(el.value);
@@ -1218,7 +1563,7 @@ $("monthChart").addEventListener("click", (e) => {
 });
 
 function resetBatchInputs() {
-  ["batchCategory", "batchPayment", "batchCard", "batchProject", "batchType", "batchDate", "batchMerchant", "batchFixed", "batchNote"].forEach((id) => { $(id).value = ""; });
+  ["batchCategory", "batchPayment", "batchMember", "batchCard", "batchProject", "batchType", "batchDate", "batchMerchant", "batchFixed", "batchNote"].forEach((id) => { $(id).value = ""; });
   $("batchClearProject").checked = false;
   $("batchClearNote").checked = false;
   $("batchMoreDrawer").open = false;
@@ -1231,6 +1576,7 @@ $("batchApplyBtn").addEventListener("click", async () => {
   const ids = [...selectedTxIds];
   const cat = $("batchCategory").value;
   const pay = $("batchPayment").value;
+  const memberVal = $("batchMember").value;
   const cardVal = $("batchCard").value;
   const project = $("batchProject").value.trim();
   const clearProject = $("batchClearProject").checked;
@@ -1242,7 +1588,7 @@ $("batchApplyBtn").addEventListener("click", async () => {
   const clearNote = $("batchClearNote").checked;
 
   if (!ids.length) return;
-  const hasChange = Boolean(cat || pay || cardVal || project || clearProject || typeVal || dateVal || merchantVal || fixedVal || noteVal || clearNote);
+  const hasChange = Boolean(cat || pay || memberVal || cardVal || project || clearProject || typeVal || dateVal || merchantVal || fixedVal || noteVal || clearNote);
   if (!hasChange) {
     $("batchStatus").textContent = "請至少選擇或填寫一項要更改的條件";
     return;
@@ -1253,6 +1599,7 @@ $("batchApplyBtn").addEventListener("click", async () => {
   const pickedCard = cardVal && cardVal !== "__clear__" ? cardIndex().byId.get(cardVal) : null;
   const patches = ids.map((id) => txById.get(id)).filter(Boolean).map((tx) => {
     const patch = Object.assign({}, tx);
+    if (memberVal) patch.member = memberVal;
     if (typeVal) {
       patch.type = typeVal;
       patch.kind = typeVal === "refund" ? "refund" : typeVal === "income" ? "income" : typeVal === "fund" ? "transfer" : "expense";
@@ -1358,7 +1705,8 @@ $("batchDeleteBtn").addEventListener("click", async () => {
 });
 
 $("clearJunkReviewBtn").addEventListener("click", async () => {
-  const junkIds = allTx().filter((t) => t.needsReview && (!t.amount || t.amount <= 0)).map((t) => t.id);
+  const scope = normalizeViewScope();
+  const junkIds = allTx().filter((t) => t.needsReview && inScope(t, scope) && (!t.amount || t.amount <= 0)).map((t) => t.id);
   if (!junkIds.length || !confirm(`確定清除 ${junkIds.length} 筆缺少金額的待確認通知（如銀行登入提醒）？`)) return;
   const batchRes = await tryApi("batchDelete", { ids: junkIds });
   if (batchRes) {
@@ -1417,11 +1765,52 @@ document.body.addEventListener("click", async (e) => {
     return;
   }
 
+  // Family member management buttons
+  const memberMe = e.target.closest("[data-member-me]");
+  if (memberMe) {
+    setMyMemberId(memberMe.dataset.memberMe);
+    renderMemberBar();
+    renderSettings();
+    showToast(`已將這台手機設為：${memberName(memberMe.dataset.memberMe)}`);
+    return;
+  }
+  const memberScript = e.target.closest("[data-member-script]");
+  if (memberScript) {
+    const m = store.members.find((x) => x.id === memberScript.dataset.memberScript);
+    if (m) await copyText(buildFamilyGmailScript(m), `已複製【${m.name}】專屬 Gmail 自動同步腳本`);
+    return;
+  }
+  const memberEdit = e.target.closest("[data-member-edit]");
+  if (memberEdit) {
+    const m = store.members.find((x) => x.id === memberEdit.dataset.memberEdit);
+    if (!m) return;
+    $("mId").value = m.id;
+    $("mName").value = m.name;
+    $("mEmail").value = m.email || "";
+    $("mSubmitBtn").textContent = "儲存成員修改";
+    $("mResetBtn").hidden = false;
+    $("mName").focus();
+    return;
+  }
+  const memberDel = e.target.closest("[data-member-delete]");
+  if (memberDel) {
+    const m = store.members.find((x) => x.id === memberDel.dataset.memberDelete);
+    if (!m || store.members.length <= 1) return;
+    if (!confirm(`確定移除成員「${m.name}」？（既有帳目不會被刪除）`)) return;
+    store.members = store.members.filter((x) => x.id !== m.id);
+    if (store.defaultMember === m.id) store.defaultMember = store.members[0].id;
+    if (viewScope === m.id) { viewScope = "all"; localStorage.setItem(VIEW_SCOPE_KEY, "all"); }
+    saveStore(); syncSettingsToBackend(); renderMemberBar(); renderAll();
+    showToast(`已移除成員：${m.name}`);
+    return;
+  }
+
   const cardEdit = e.target.closest("[data-card-edit]");
   if (cardEdit) {
     const c = store.cards.find((x) => x.id === cardEdit.dataset.cardEdit);
     if (!c) return;
     $("cId").value = c.id; $("cName").value = c.name; $("cStatus").value = c.status || "active";
+    $("cMember").value = c.member || "shared";
     $("cStatementDay").value = c.statementDay || ""; $("cDueDay").value = c.dueDay || "";
     $("cExpiry").value = c.expiry || ""; $("cRateGeneral").value = c.rateGeneral || "";
     $("cRateChannel").value = c.rateChannel || ""; $("cChannelKeys").value = c.channelKeys || "";
@@ -1475,6 +1864,7 @@ document.body.addEventListener("click", async (e) => {
     const f = store.fixedItems.find((x) => x.id === fixedEdit.dataset.fixedEdit);
     if (!f) return;
     $("fxId").value = f.id; $("fxName").value = f.name; $("fxAmount").value = f.amount;
+    $("fxMember").value = f.member || "shared";
     $("fxCycle").value = f.cycle; $("fxNextDue").value = f.nextDue || "";
     $("fxCategory").value = f.category || ""; $("fxCard").value = f.cardId || "";
     $("fixedFormTitle").textContent = "編輯固定支出";
@@ -1509,12 +1899,50 @@ document.body.addEventListener("click", async (e) => {
   }
 });
 
+// ---------- Settings Member Form & Invite ----------
+function resetMemberForm() {
+  $("memberForm").reset();
+  $("mId").value = "";
+  $("mSubmitBtn").textContent = "＋ 新增成員";
+  $("mResetBtn").hidden = true;
+}
+$("mResetBtn").addEventListener("click", resetMemberForm);
+$("memberForm").addEventListener("submit", (e) => {
+  e.preventDefault();
+  ensureMembers();
+  const name = $("mName").value.trim();
+  const email = $("mEmail").value.trim().toLowerCase();
+  if (!name) return;
+  const editId = $("mId").value;
+  if (editId) {
+    const m = store.members.find((x) => x.id === editId);
+    if (m) { m.name = name; m.email = email; }
+  } else {
+    store.members.push({ id: "m-" + uid().slice(0, 8), name, email });
+  }
+  saveStore();
+  syncSettingsToBackend();
+  resetMemberForm();
+  renderMemberBar();
+  fillCardSelects();
+  renderAll();
+  showToast(editId ? `已更新成員：${name}` : `已新增家庭成員：${name}`);
+});
+
+$("shareFamilyBtn").addEventListener("click", async () => {
+  const appUrl = location.origin + location.pathname;
+  const ep = settings.endpoint || "（請向主帳號索取 Apps Script 網址）";
+  const msg = `【家庭記帳本邀請】\n1. 手機打開網址（可加到主畫面）：\n${appUrl}\n2. 點右下角「設定」，貼上雲端網址與家庭 Token 後按「儲存並同步」：\n網址：${ep}\n3. 在「家庭成員」點選你自己的名字按「設為此手機本人」，之後就能隨時記帳，並在上方自由切換「看自己」或「家庭合計」！`;
+  await copyText(msg, "已複製家人邀請說明，可直接貼到 LINE 傳給家人");
+});
+
 $("cardForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const existing = store.cards.find((c) => c.id === $("cId").value);
   const card = {
     id: $("cId").value || uid(),
     name: $("cName").value.trim(),
+    member: $("cMember").value || "shared",
     status: $("cStatus").value,
     statementDay: $("cStatementDay").value ? Number($("cStatementDay").value) : null,
     dueDay: $("cDueDay").value ? Number($("cDueDay").value) : null,
@@ -1530,31 +1958,37 @@ $("cardForm").addEventListener("submit", (e) => {
   };
   if (existing) Object.assign(existing, card); else store.cards.push(card);
   saveStore(); syncSettingsToBackend();
-  $("cardForm").reset(); $("cId").value = ""; $("cOverseasFee").value = 1.5;
+  $("cardForm").reset(); $("cId").value = ""; $("cOverseasFee").value = 1.5; $("cMember").value = "shared";
   $("cardFormTitle").textContent = "＋ 新增信用卡";
   $("cardDrawer").open = false;
   showToast("已儲存信用卡");
   renderAll();
 });
 $("resetCardBtn").addEventListener("click", () => {
-  $("cardForm").reset(); $("cId").value = ""; $("cOverseasFee").value = 1.5;
+  $("cardForm").reset(); $("cId").value = ""; $("cOverseasFee").value = 1.5; $("cMember").value = "shared";
   $("cardFormTitle").textContent = "＋ 新增信用卡";
 });
 $("recBtn").addEventListener("click", recommend);
 $("saveBudgetsBtn").addEventListener("click", () => {
+  const scope = normalizeViewScope();
+  const multi = isMultiMember();
+  const target = (!multi || scope === "all")
+    ? (store.budgets = store.budgets || {})
+    : (store.memberBudgets[scope] = store.memberBudgets[scope] || {});
   document.querySelectorAll("[data-budget]").forEach((input) => {
     const v = Number(input.value) || 0;
-    if (v) store.budgets[input.dataset.budget] = v;
-    else delete store.budgets[input.dataset.budget];
+    if (v) target[input.dataset.budget] = v;
+    else delete target[input.dataset.budget];
   });
   saveStore(); syncSettingsToBackend(); renderAll();
-  showToast("已儲存分類預算");
+  showToast(!multi || scope === "all" ? "已儲存家庭分類預算" : `已儲存 ${memberName(scope)} 的個人預算`);
 });
 $("fixedForm").addEventListener("submit", (e) => {
   e.preventDefault();
   const item = {
     id: $("fxId").value || uid(),
     name: $("fxName").value.trim(),
+    member: $("fxMember").value || "shared",
     amount: Number($("fxAmount").value) || 0,
     cycle: $("fxCycle").value,
     nextDue: $("fxNextDue").value,
@@ -1564,14 +1998,14 @@ $("fixedForm").addEventListener("submit", (e) => {
   const i = store.fixedItems.findIndex((f) => f.id === item.id);
   if (i >= 0) store.fixedItems[i] = item; else store.fixedItems.push(item);
   saveStore(); syncSettingsToBackend();
-  $("fixedForm").reset(); $("fxId").value = "";
+  $("fixedForm").reset(); $("fxId").value = ""; $("fxMember").value = "shared";
   $("fixedFormTitle").textContent = "＋ 新增固定支出";
   $("fixedDrawer").open = false;
   showToast("已儲存固定支出");
   renderAll();
 });
 $("resetFixedBtn").addEventListener("click", () => {
-  $("fixedForm").reset(); $("fxId").value = "";
+  $("fixedForm").reset(); $("fxId").value = ""; $("fxMember").value = "shared";
   $("fixedFormTitle").textContent = "＋ 新增固定支出";
 });
 $("projectForm").addEventListener("submit", (e) => {
@@ -1618,11 +2052,11 @@ $("syncBtn").addEventListener("click", () => { load(false, true); });
 // ---------- Init ----------
 $("monthInput").value = monthStr();
 $("yearInput").value = Number(todayStr().slice(0, 4));
+renderMemberBar();
 fillCategorySelects();
 fillCardSelects();
 resetForm();
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("service-worker.js").catch(() => {});
-// Render cached ledger in 0ms immediately on open, then refresh in background.
 if (hydrateCachedServerTx()) {
   $("modeLabel").textContent = "已連線・更新中…";
   renderAll();

@@ -303,6 +303,7 @@ export function parseEvent(input) {
     installmentPeriods: input.installmentPeriods != null ? input.installmentPeriods : null,
     installmentIndex: input.installmentIndex != null ? input.installmentIndex : null,
     txType: input.txType || input.type || "",
+    member: input.member ? String(input.member).trim() : "",
   };
 }
 
@@ -320,7 +321,9 @@ export function taipeiDay(value) {
 export function fingerprint(tx) {
   if (tx.invoiceNo) return `inv:${tx.invoiceNo}`;
   const day = taipeiDay(tx.occurredAt);
-  return [day, tx.amount || "", normalizeMerchant(tx.merchant), tx.paymentMethod || ""].join("|");
+  const base = [day, tx.amount || "", normalizeMerchant(tx.merchant), tx.paymentMethod || ""];
+  if (tx.member) base.push(tx.member);
+  return base.join("|");
 }
 
 function daysApart(a, b) {
@@ -345,6 +348,8 @@ function isMerchantMatch_(ma, mb) {
 export function isSameTransaction(a, b) {
   // Same invoice number is the same purchase even if an amount was corrected.
   if (a.invoiceNo && b.invoiceNo) return a.invoiceNo === b.invoiceNo;
+  // Two different family members buying the same priced item on the same day are separate transactions.
+  if (a.member && b.member && a.member !== b.member) return false;
   if (!a.amount || !b.amount || a.amount !== b.amount) return false;
   if (a.kind !== b.kind) return false;
   if (daysApart(a.occurredAt, b.occurredAt) > 2) return false;
@@ -385,7 +390,7 @@ export function mergeTransactions(existing, incoming) {
       merged.mainCategory = "";
     }
   }
-  for (const key of ["mainCategory", "subCategory", "project", "note", "cardId", "txType"]) {
+  for (const key of ["mainCategory", "subCategory", "project", "note", "cardId", "txType", "member"]) {
     if (!merged[key] && incoming[key]) merged[key] = incoming[key];
   }
   if ((!merged.currency || merged.currency === "TWD") && incoming.currency && incoming.currency !== "TWD") {

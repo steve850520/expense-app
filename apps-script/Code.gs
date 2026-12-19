@@ -302,6 +302,7 @@ function parseEvent(input) {
     installmentPeriods: input.installmentPeriods != null ? input.installmentPeriods : null,
     installmentIndex: input.installmentIndex != null ? input.installmentIndex : null,
     txType: input.txType || input.type || "",
+    member: input.member ? String(input.member).trim() : "",
   };
 }
 
@@ -319,7 +320,9 @@ function taipeiDay(value) {
 function fingerprint(tx) {
   if (tx.invoiceNo) return `inv:${tx.invoiceNo}`;
   const day = taipeiDay(tx.occurredAt);
-  return [day, tx.amount || "", normalizeMerchant(tx.merchant), tx.paymentMethod || ""].join("|");
+  const base = [day, tx.amount || "", normalizeMerchant(tx.merchant), tx.paymentMethod || ""];
+  if (tx.member) base.push(tx.member);
+  return base.join("|");
 }
 
 function daysApart(a, b) {
@@ -344,6 +347,8 @@ function isMerchantMatch_(ma, mb) {
 function isSameTransaction(a, b) {
   // Same invoice number is the same purchase even if an amount was corrected.
   if (a.invoiceNo && b.invoiceNo) return a.invoiceNo === b.invoiceNo;
+  // Two different family members buying the same priced item on the same day are separate transactions.
+  if (a.member && b.member && a.member !== b.member) return false;
   if (!a.amount || !b.amount || a.amount !== b.amount) return false;
   if (a.kind !== b.kind) return false;
   if (daysApart(a.occurredAt, b.occurredAt) > 2) return false;
@@ -384,7 +389,7 @@ function mergeTransactions(existing, incoming) {
       merged.mainCategory = "";
     }
   }
-  for (const key of ["mainCategory", "subCategory", "project", "note", "cardId", "txType"]) {
+  for (const key of ["mainCategory", "subCategory", "project", "note", "cardId", "txType", "member"]) {
     if (!merged[key] && incoming[key]) merged[key] = incoming[key];
   }
   if ((!merged.currency || merged.currency === "TWD") && incoming.currency && incoming.currency !== "TWD") {
@@ -1018,7 +1023,7 @@ var SHEETS = {
   transactions: ["id", "occurred_at", "amount", "signed_amount", "merchant", "items", "category", "payment_method", "card_last4", "invoice_no", "kind", "counts_as_expense", "confidence", "needs_review", "sources", "fingerprint", "created_at", "updated_at",
     "main_category", "subcategory", "project", "note", "currency", "original_amount",
     "fx_rate", "card_id", "is_fixed", "installment_total", "installment_periods",
-    "installment_index", "tx_type"],
+    "installment_index", "tx_type", "member"],
   raw_events: ["id", "received_at", "source", "external_id", "raw_text", "status"],
   review_queue: ["id", "transaction_id", "reason", "created_at", "resolved_at"],
   rules: ["keyword", "category", "payment_method"],
@@ -1187,6 +1192,7 @@ function readTransactions_() {
       cardId: v[25] ? String(v[25]).replace(/^'/, "") : "", isFixed: boolCell_(v[26]),
       installmentTotal: numCell_(v[27]), installmentPeriods: numCell_(v[28]),
       installmentIndex: numCell_(v[29]), txType: txType, type: txType,
+      member: v[31] ? String(v[31]).trim() : "",
       paymentMethod: paymentMethod, paymentInferred: paymentInferred,
       cardLast4: readCardLast4Cell_(v[8]), invoiceNo: v[9] || "",
       kind: kind,
@@ -1286,6 +1292,7 @@ function normalizeTx_(input, existing) {
   takeText("note", ["note"]);
   take("currency", ["currency"]);
   takeText("cardId", ["cardId", "card_id"]);
+  takeText("member", ["member", "memberId", "member_id", "user"]);
   take("source", ["source"]);
   take("sources", ["sources"]);
   take("confidence", ["confidence"]);
@@ -1351,6 +1358,7 @@ function normalizeTx_(input, existing) {
   tx.paymentMethod = tx.paymentMethod || "unknown";
   tx.cardLast4 = String(tx.cardLast4 || "");
   tx.cardId = String(tx.cardId || "");
+  tx.member = String(tx.member || "").trim();
   tx.project = String(tx.project || "");
   tx.note = String(tx.note || "");
   tx.isFixed = !!tx.isFixed;
@@ -1378,6 +1386,7 @@ function serializeTxRow_(tx, nowIso) {
     tx.installmentTotal == null ? "" : tx.installmentTotal,
     tx.installmentPeriods == null ? "" : tx.installmentPeriods,
     tx.installmentIndex == null ? "" : tx.installmentIndex, tx.txType,
+    safeCell_(tx.member || ""),
   ];
 }
 
@@ -1443,6 +1452,62 @@ function resolveReviewQueue_(txIds, nowIso) {
   if (dirty) range.setValues(values);
 }
 
+// Build member & card lookup context from saved settings so automatic emails,
+// forwarded family mails, supplementary card swipes, and Shortcuts resolve to member IDs.
+function loadMemberContext_() {
+  var st = getSettings_();
+  var s = (st && st.ok && st.settings) ? st.settings : {};
+  var members = Array.isArray(s.members) ? s.members : [];
+  var byNameOrId = {};
+  var byEmail = [];
+  members.forEach(function (m) {
+    if (!m || !m.id) return;
+    byNameOrId[String(m.id).toLowerCase()] = m.id;
+    if (m.name) byNameOrId[String(m.name).trim().toLowerCase()] = m.id;
+    if (m.email) {
+      String(m.email).split(/[,;\s]+/).forEach(function (em) {
+        var clean = em.trim().toLowerCase();
+        if (clean && clean.indexOf("@") !== -1) byEmail.push({ email: clean, id: m.id });
+      });
+    }
+  });
+  var cardOwnerById = {};
+  var cardOwnerByLast4 = {};
+  (Array.isArray(s.cards) ? s.cards : []).forEach(function (c) {
+    if (!c || !c.member || c.member === "shared") return;
+    var resolved = byNameOrId[String(c.member).toLowerCase()] || c.member;
+    if (c.id) cardOwnerById[String(c.id)] = resolved;
+    if (c.last4 && !cardOwnerByLast4[String(c.last4)]) cardOwnerByLast4[String(c.last4)] = resolved;
+  });
+  var defaultMember = s.defaultMember || (members[0] && members[0].id) || "";
+  return {
+    byNameOrId: byNameOrId,
+    byEmail: byEmail,
+    cardOwnerById: cardOwnerById,
+    cardOwnerByLast4: cardOwnerByLast4,
+    defaultMember: defaultMember,
+  };
+}
+
+function resolveInputMember_(input, precheck, mctx) {
+  if (!mctx) return input.member || "";
+  if (input.member) {
+    var key = String(input.member).trim().toLowerCase();
+    return mctx.byNameOrId[key] || String(input.member).trim();
+  }
+  // Check recipient/forwarded email hints for family auto-forwarded Gmail messages.
+  var mailHint = String(input.recipientHint || "").toLowerCase();
+  for (var i = 0; i < mctx.byEmail.length; i++) {
+    if (mailHint && mailHint.indexOf(mctx.byEmail[i].email) !== -1) return mctx.byEmail[i].id;
+  }
+  // Supplementary card / bound card auto-attribution by cardId or cardLast4.
+  var cId = input.cardId || (precheck && precheck.cardId) || "";
+  if (cId && mctx.cardOwnerById[cId]) return mctx.cardOwnerById[cId];
+  var last4 = input.cardLast4 || (precheck && precheck.cardLast4) || "";
+  if (last4 && mctx.cardOwnerByLast4[last4]) return mctx.cardOwnerByLast4[last4];
+  return mctx.defaultMember || "";
+}
+
 var NON_LEDGER_KINDS_ = { ignore: true, otp: true, failed: true, hold: true };
 
 function ingest_(inputs) {
@@ -1451,6 +1516,7 @@ function ingest_(inputs) {
   try {
     ensureRawSeenCache_();
     var customRules = readCustomRules_();
+    var mctx = loadMemberContext_();
     var now = new Date().toISOString();
     var fresh = [], rawRows = [], skippedResults = [];
     (inputs || []).forEach(function (input) {
@@ -1458,7 +1524,7 @@ function ingest_(inputs) {
       // Shortcut resends carry no id: fall back to a content hash so the
       // same notification text is only ingested once.
       if (!input.externalId && (input.text || input.body)) {
-        input.externalId = "hash:" + hashText_(String(input.text || input.body));
+        input.externalId = "hash:" + hashText_(String(input.member || "") + "|" + String(input.text || input.body));
       }
       if (input.externalId && rawSeen_(input.externalId)) return;
       if (input.externalId) rawSeenCache_[String(input.externalId)] = true;
@@ -1479,6 +1545,13 @@ function ingest_(inputs) {
       if (isNonTxMail) {
         skippedResults.push({ action: "ignored", kind: precheck.kind, merchant: precheck.merchant || "" });
         return;
+      }
+      var resolvedMember = resolveInputMember_(ruled, precheck, mctx);
+      if (resolvedMember && ruled.member !== resolvedMember) {
+        var copy = {};
+        Object.keys(ruled).forEach(function (k) { copy[k] = ruled[k]; });
+        copy.member = resolvedMember;
+        ruled = copy;
       }
       fresh.push(ruled);
     });
@@ -1549,6 +1622,7 @@ function ingest_(inputs) {
         mainCategory: t.mainCategory,
         subCategory: t.subCategory,
         type: t.txType,
+        member: t.member || "",
       };
     }));
   } finally {
@@ -1614,6 +1688,8 @@ function scanGmail_(days) {
       }
 
       var receivedAt = msgDate ? msgDate.toISOString() : new Date().toISOString();
+      var toHeader = typeof message.getTo === "function" ? String(message.getTo() || "") : "";
+      var fromHeader = typeof message.getFrom === "function" ? String(message.getFrom() || "") : "";
       var attachments = message.getAttachments();
       var handledAttachment = false;
       attachments.forEach(function (att) {
@@ -1623,18 +1699,21 @@ function scanGmail_(days) {
           if (rawSeen_(rowExtId)) return;
           row.externalId = rowExtId;
           row.receivedAt = receivedAt;
+          row.recipientHint = toHeader + " " + fromHeader;
           inputs.push(row);
         });
         if (rows.length) handledAttachment = true;
       });
       if (!handledAttachment) {
+        var plainBody = String(message.getPlainBody() || "").slice(0, 4000);
         inputs.push({
           source: "gmail",
           externalId: externalId,
           receivedAt: receivedAt,
           occurredAt: receivedAt,
           title: subject,
-          text: String(message.getPlainBody() || "").slice(0, 4000),
+          text: plainBody,
+          recipientHint: toHeader + " " + fromHeader + " " + plainBody.slice(0, 400),
         });
       }
     });
@@ -1933,11 +2012,25 @@ function doPost(e) {
       var input = {
         source: body.source || "notification",
         text: body.text || "", title: body.title || "",
+        member: body.member || body.user || "",
         receivedAt: new Date().toISOString(),
         occurredAt: body.occurredAt || new Date().toISOString(),
         externalId: body.externalId || body.idempotencyKey || body.nonce || "",
       };
       return json_({ ok: true, results: ingest_([input]) });
+    }
+    if (action === "ingestBatch") {
+      // Family member's standalone Gmail sync helper pushes multiple parsed/raw items at once.
+      var batchMember = body.member || body.user || "";
+      var batchInputs = (Array.isArray(body.inputs) ? body.inputs : []).map(function (item) {
+        if (!item) return null;
+        var copy = {};
+        Object.keys(item).forEach(function (k) { copy[k] = item[k]; });
+        if (!copy.member && batchMember) copy.member = batchMember;
+        if (!copy.source) copy.source = body.source || "gmail";
+        return copy;
+      }).filter(Boolean);
+      return json_({ ok: true, results: batchInputs.length ? ingest_(batchInputs) : [] });
     }
     if (action === "manual") {
       // Structured form payload, same contract as upsert.
@@ -1955,6 +2048,7 @@ function doPost(e) {
       });
       var manual = {
         source: "manual", text: body.text || "",
+        member: body.member || body.user || "",
         receivedAt: new Date().toISOString(),
         occurredAt: body.occurredAt || new Date().toISOString(),
       };

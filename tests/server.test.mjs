@@ -88,11 +88,11 @@ test("setup appends new headers to an existing sheet without moving data", () =>
   const { context, sheets, post } = loadBackend();
   context.setup();
   const headers = sheets.transactions.rows[0];
-  assert.equal(headers.length, 31);
+  assert.equal(headers.length, 32);
   assert.deepEqual(headers.slice(0, 18), OLD_HEADERS);
   assert.deepEqual(headers.slice(18), ["main_category", "subcategory", "project", "note",
     "currency", "original_amount", "fx_rate", "card_id", "is_fixed",
-    "installment_total", "installment_periods", "installment_index", "tx_type"]);
+    "installment_total", "installment_periods", "installment_index", "tx_type", "member"]);
   assert.equal(sheets.transactions.rows[1][4], "星巴克");
 
   // Legacy row reads back with derived new categories.
@@ -345,4 +345,41 @@ test("same-batch merge deduplicates writes, cross-run einvoice merges with card,
   assert.equal(bodyFetchedForLogin, false, "must skip fetching MIME body for login subject");
   assert.equal(syncOut.changed, 1);
   assert.ok(Array.isArray(syncOut.transactions) && syncOut.transactions.some((t) => t.amount === 169));
+
+  // 7) Multi-member family attribution: forwarded email, supplementary card last4, and ingestBatch by member name.
+  post({
+    action: "saveSettings",
+    settings: {
+      defaultMember: "m-me",
+      members: [
+        { id: "m-me", name: "我", email: "me@gmail.com" },
+        { id: "m-wife", name: "老婆", email: "wife@gmail.com" },
+      ],
+      cards: [
+        { id: "c-supp", name: "老婆附卡", last4: "7788", member: "m-wife" },
+      ],
+    },
+  });
+
+  // Forwarded email from wife@gmail.com + supplementary card swipe (7788) + main owner fallback
+  const famIngest = context.ingest_([
+    { source: "gmail", externalId: "fam:1", recipientHint: "wife@gmail.com", text: "LINE Pay 付款給星巴克 NT$145" },
+    { source: "notification", externalId: "fam:2", text: "信用卡於康是美消費 NT$490，末四碼7788" },
+    { source: "notification", externalId: "fam:3", text: "信用卡於加油站消費 NT$1,100，末四碼9999" },
+  ]);
+  assert.equal(famIngest[0].member, "m-wife");
+  assert.equal(famIngest[1].member, "m-wife");
+  assert.equal(famIngest[2].member, "m-me");
+
+  // Family member's standalone Gmail script calling ingestBatch with plain Chinese member name "老婆"
+  const batchIngest = post({
+    action: "ingestBatch",
+    member: "老婆",
+    inputs: [
+      { externalId: "wife-gmail:10", source: "gmail", title: "全支付扣款通知", text: "全支付於全聯消費 NT$320" },
+    ],
+  });
+  assert.equal(batchIngest.ok, true);
+  assert.equal(batchIngest.results[0].member, "m-wife");
+  assert.equal(batchIngest.results[0].amount, 320);
 });

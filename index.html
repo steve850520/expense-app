@@ -23,6 +23,8 @@
   <button id="syncBtn" type="button" class="syncPill">立即同步</button>
 </header>
 
+<div id="memberBar" class="memberBar" role="tablist" aria-label="切換家庭或個人視角" hidden></div>
+
 <nav id="tabs" class="navBar" aria-label="主要功能">
   <button data-tab="home" class="active" type="button">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6h-5v6H4a1 1 0 0 1-1-1z"/></svg>
@@ -63,7 +65,7 @@
         <label class="pillToggle"><input id="includeTravel" type="checkbox" checked><span>含旅遊</span></label>
       </div>
       <div class="heroMain">
-        <span class="heroLabel">本月支出</span>
+        <span id="heroLabel" class="heroLabel">本月支出</span>
         <strong id="heroExpense" class="heroValue">NT$0</strong>
       </div>
       <div id="kpis" class="heroStats"></div>
@@ -110,7 +112,10 @@
   <!-- 2. 記帳 -->
   <section class="tab" id="tab-entry">
     <section class="card">
-      <h2>一句話快記</h2>
+      <div class="cardHead">
+        <h2>一句話快記</h2>
+        <label id="entryMemberWrap" class="memberPick" hidden>記帳人<select id="entryMember" aria-label="選擇記帳成員"></select></label>
+      </div>
       <div class="quickBox">
         <input id="quickText" type="text" placeholder="例如：午餐 150、85度C 奶茶 45、拉麵 1200 JPY 0.21" autocomplete="off">
         <button id="voiceBtn" type="button" class="ghost iconBtn" title="語音輸入" aria-label="語音輸入">語音</button>
@@ -156,8 +161,9 @@
         </div>
 
         <details id="advDrawer" class="innerDrawer">
-          <summary>更多選項（卡片・外幣・分期・專案・備註）</summary>
+          <summary>更多選項（成員・卡片・外幣・分期・專案・備註）</summary>
           <div class="grid2 drawerGrid">
+            <label>歸屬成員<select id="fMember"></select></label>
             <label>指定信用卡<select id="fCard"><option value="">不指定</option></select></label>
             <label>專案標籤<input id="fProject" type="text" placeholder="例如：東京旅遊" list="projectNames"></label>
             <label>備註<input id="fNote" type="text" placeholder="選填"></label>
@@ -239,12 +245,13 @@
       <div class="grid2">
         <select id="batchCategory" aria-label="批次改分類"><option value="">改分類（不更改）</option></select>
         <select id="batchPayment" aria-label="批次改支付方式"><option value="">改支付方式（不更改）</option></select>
+        <select id="batchMember" aria-label="批次改歸屬成員"><option value="">改歸屬成員（不更改）</option></select>
         <select id="batchCard" aria-label="批次改信用卡"><option value="">改信用卡（不更改）</option></select>
-        <input id="batchProject" type="text" placeholder="改專案標籤（留空不改）" list="projectNames">
       </div>
       <details id="batchMoreDrawer" class="innerDrawer">
-        <summary>更多條件（類型・日期・商家名稱・固定支出・備註）</summary>
+        <summary>更多條件（專案・類型・日期・商家名稱・固定支出・備註）</summary>
         <div class="grid2 drawerGrid">
+          <label>改專案標籤<input id="batchProject" type="text" placeholder="留空不更改" list="projectNames"></label>
           <label>改類型
             <select id="batchType">
               <option value="">不更改類型</option>
@@ -297,7 +304,8 @@
         <input type="hidden" id="cId">
         <div class="grid2">
           <label>卡片名稱<input id="cName" type="text" placeholder="例如：玉山 Ubear" required></label>
-          <label>卡號末四碼<input id="cLast4" type="text" maxlength="4" inputmode="numeric" placeholder="選填，自動對帳用"></label>
+          <label>持卡成員<select id="cMember"><option value="shared">家庭共用</option></select></label>
+          <label>卡號末四碼<input id="cLast4" type="text" maxlength="4" inputmode="numeric" placeholder="選填，自動對帳與認人用"></label>
           <label>一般回饋 %<input id="cRateGeneral" type="number" min="0" step="any"></label>
           <label>指定通路回饋 %<input id="cRateChannel" type="number" min="0" step="any"></label>
           <label>通路關鍵字<input id="cChannelKeys" type="text" placeholder="超商,網購"></label>
@@ -308,6 +316,7 @@
           <label>繳款日（幾號）<input id="cDueDay" type="number" min="1" max="31"></label>
           <label>有效期限<input id="cExpiry" type="month"></label>
           <label>狀態<select id="cStatus"><option value="active">使用中</option><option value="disabled">停用</option></select></label>
+          <div></div>
         </div>
         <div class="row">
           <button type="submit">儲存卡片</button>
@@ -323,10 +332,12 @@
   <section class="tab" id="tab-budget">
     <section class="card">
       <div class="cardHead">
-        <h2>月度分類預算</h2>
+        <div>
+          <h2 id="budgetScopeTitle">月度分類預算</h2>
+          <p class="muted smallText" id="budgetScopeHint">達 80% 提醒、100% 警示；留空代表不設限。</p>
+        </div>
         <button id="saveBudgetsBtn" type="button" class="small">儲存預算</button>
       </div>
-      <p class="muted smallText">達 80% 提醒、100% 警示；留空代表不設限。</p>
       <div id="budgetForm"></div>
     </section>
 
@@ -340,6 +351,7 @@
           <div class="grid2">
             <label>名稱<input id="fxName" type="text" placeholder="Netflix／電費／房租" required></label>
             <label>金額<input id="fxAmount" type="number" min="0" step="1" required></label>
+            <label>歸屬成員<select id="fxMember"><option value="shared">家庭共用</option></select></label>
             <label>週期
               <select id="fxCycle">
                 <option value="monthly">每月</option>
@@ -409,6 +421,38 @@
 
   <!-- 5. 設定 -->
   <section class="tab" id="tab-settings">
+    <section class="card">
+      <div class="cardHead">
+        <h2>家庭成員與視角設定</h2>
+        <button id="shareFamilyBtn" type="button" class="small ghost">複製家人邀請說明</button>
+      </div>
+      <p class="muted smallText">新增家人後，全站頂部可隨時切換「家庭合計」或「個人分開看」。每個人在自己手機點選「設為這台手機本人」，記帳就會自動歸在自己名下。</p>
+      <div id="memberList" class="memberList"></div>
+      <form id="memberForm" class="drawerGrid">
+        <input type="hidden" id="mId">
+        <div class="grid2">
+          <label>成員稱呼<input id="mName" type="text" placeholder="例如：老婆、爸爸、小美" required></label>
+          <label>Gmail 信箱（選填，自動轉寄認人用）<input id="mEmail" type="email" placeholder="example@gmail.com"></label>
+        </div>
+        <div class="row">
+          <button type="submit" id="mSubmitBtn">＋ 新增成員</button>
+          <button type="button" id="mResetBtn" class="ghost" hidden>取消編輯</button>
+        </div>
+      </form>
+
+      <details class="innerDrawer">
+        <summary>家人如何自動掃描各自的 Gmail 消費信？（兩種免費方法）</summary>
+        <div class="drawerBody muted smallText">
+          <p><strong>方法 A（不需轉寄私人信箱・推薦）：</strong><br>
+          1. 點上方該位家人旁邊的「<strong>複製 Gmail 腳本</strong>」。<br>
+          2. 用<strong>家人自己的 Google 帳號</strong>打開 <code>script.google.com</code> → 新增專案 → 貼上腳本並儲存。<br>
+          3. 上方函式選 <code>install</code> 按一次「執行」並允許授權，之後每小時就會自動掃描家人自己的 Gmail（含電子發票附件）並標記家人名字匯入這本家庭帳本！</p>
+          <p><strong>方法 B（最簡單免貼程式碼）：</strong><br>
+          在上方填寫家人的 Gmail 信箱，並請家人在 Gmail 設定篩選器將「銀行消費／電子發票信」自動轉寄到主帳本信箱，系統就會自動認出收件人並歸給該位家人（若刷附卡，在卡片設定填好末四碼與持卡成員也會自動歸戶）。</p>
+        </div>
+      </details>
+    </section>
+
     <section class="card">
       <h2>Google 表格雲端同步</h2>
       <p class="muted smallText">貼上你的 Apps Script 部署網址與個人 Token。金鑰僅保存在此裝置瀏覽器中；未設定時以示範資料預覽。</p>
